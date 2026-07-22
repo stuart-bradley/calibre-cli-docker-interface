@@ -235,6 +235,37 @@ def _recover_annas_archive_metadata(
     return rec_title, rec_author, _extract_isbn(title)
 
 
+def merge_isbn_identifier(existing: dict[str, str], isbn: str | None) -> str:
+    """Build the calibredb ``identifiers`` field value, updating just the ISBN
+    while preserving other identifiers (e.g. mobi-asin). Empty ISBN drops it.
+
+    calibredb replaces the whole identifiers set, so the full merged list must be
+    passed. Format: ``isbn:XXXX,mobi-asin:YYYY``. Returns "" to clear all.
+    """
+    merged = {k: v for k, v in existing.items() if k.lower() != "isbn"}
+    isbn = (isbn or "").strip()
+    if isbn:
+        merged["isbn"] = isbn
+    return ",".join(f"{k}:{v}" for k, v in merged.items())
+
+
+def set_book_metadata(
+    library_path: Path, book_id: int, fields: dict[str, str]
+) -> tuple[bool, str]:
+    """Write arbitrary calibredb fields for one book. Returns (ok, message)."""
+    if not fields:
+        return True, "no changes"
+    proc = _run(_set_metadata_argv(library_path, book_id, fields))
+    combined = (proc.stdout or "") + (proc.stderr or "")
+    # calibredb aborts the write but still exits 0 when it detects a concurrent
+    # calibre process — surface that instead of falsely reporting success.
+    if "Another calibre program" in combined:
+        return False, "library is in use by another calibre process; try again"
+    if proc.returncode != 0:
+        return False, (proc.stderr or proc.stdout or "set_metadata failed").strip()
+    return True, f"updated {len(fields)} fields"
+
+
 def _set_metadata_argv(library_path: Path, book_id: int, fields: dict[str, str]) -> list[str]:
     argv = [
         "calibredb",

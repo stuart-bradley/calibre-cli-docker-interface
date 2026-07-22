@@ -163,3 +163,40 @@ def test_job_fragment_returns_html(client):
     assert frag.status_code == 200
     assert "<tr" in frag.text
     assert "refresh" in frag.text
+
+
+def test_edit_metadata_enqueues_job_with_mapped_fields(client, monkeypatch):
+    captured = {}
+
+    def fake_set(library_path, book_id, fields):
+        captured["book_id"] = book_id
+        captured["fields"] = fields
+        return True, "ok"
+
+    monkeypatch.setattr("app.services.calibre_cli.set_book_metadata", fake_set)
+
+    resp = client.post(
+        "/book/1/metadata",
+        data={
+            "title": "New Title",
+            "authors": "A & B",
+            "isbn": "9780135398579",
+            "publisher": "Pub",
+            "tags": "x, y",
+            "series": "S",
+            "series_index": "3",
+            "comments": "hi",
+        },
+    )
+    assert resp.status_code == 200
+
+    job = _wait_done(client, "edit")
+    assert job.state == "done"
+    assert captured["book_id"] == 1
+    f = captured["fields"]
+    assert f["title"] == "New Title"
+    assert f["authors"] == "A & B"
+    assert f["publisher"] == "Pub"
+    assert f["series"] == "S" and f["series_index"] == "3"
+    # ISBN merged into identifiers alongside the fixture's existing isbn (replaced).
+    assert "isbn:9780135398579" in f["identifiers"]

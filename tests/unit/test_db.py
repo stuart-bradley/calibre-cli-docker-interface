@@ -135,6 +135,16 @@ def test_get_book_returns_full_record(LIBRARY):
     assert "isbn" in book.identifiers
     assert book.has_cover is True
     assert book.series == "Children of Time"
+    assert book.publisher == "Tor Books"
+    assert book.comments == "A great sci-fi novel."
+
+
+def test_get_book_without_publisher_or_comments(LIBRARY):
+    # Book 4 has neither a publisher link nor comments.
+    book = db.get_book(LIBRARY, 4)
+    assert book is not None
+    assert book.publisher is None
+    assert book.comments is None
 
 
 def test_get_book_missing_returns_none(LIBRARY):

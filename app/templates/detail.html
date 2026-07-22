@@ -19,7 +19,12 @@
         <li><span class="label">{{ k }}</span> {{ v }}</li>
       {% endfor %}
     </ul>
+    {% if not book.identifiers.get('isbn') %}
+    <p class="cwc-warn">⚠ No ISBN set — metadata refresh may not match reliably.
+      Use <strong>Edit</strong> to add one.</p>
+    {% endif %}
     <div class="actions">
+      <button type="button" onclick="document.getElementById('modal-edit').showModal()">Edit</button>
       <button type="button" onclick="cwcOpenRefreshModal({{ book.id }})">Refresh metadata</button>
       <form id="detail-batch-form" style="display:none">
         <input type="hidden" name="book_id" value="{{ book.id }}">
@@ -44,6 +49,7 @@
   </div>
 </div>
 
+{% include "_fragments/edit_modal.html" %}
 {% include "_fragments/refresh_modal.html" %}
 {% include "_fragments/convert_modal_shell.html" %}
 <script>

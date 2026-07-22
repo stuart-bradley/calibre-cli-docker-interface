@@ -4,7 +4,7 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Literal
@@ -36,6 +36,8 @@ class Book:
     timestamp: datetime
     pubdate: datetime | None
     identifiers: dict[str, str] = field(default_factory=dict)
+    publisher: str | None = None
+    comments: str | None = None
 
 
 @contextmanager
@@ -237,7 +239,21 @@ def get_book(library_path: Path, book_id: int) -> Book | None:
         if row is None:
             return None
         aux = _fetch_book_aux(conn, [book_id])
-        return _book_from_row(row, aux)
+        book = _book_from_row(row, aux)
+        # publisher + comments are only needed for the single-book edit form, so
+        # fetch them here rather than bloating the paginated list_books aux.
+        pub = conn.execute(
+            "SELECT p.name FROM publishers p "
+            "JOIN books_publishers_link bpl ON bpl.publisher = p.id "
+            "WHERE bpl.book = ?",
+            (book_id,),
+        ).fetchone()
+        com = conn.execute("SELECT text FROM comments WHERE book = ?", (book_id,)).fetchone()
+        return replace(
+            book,
+            publisher=pub["name"] if pub else None,
+            comments=com["text"] if com else None,
+        )
 
 
 def get_format_path(library_path: Path, book_id: int, format: str) -> Path | None:

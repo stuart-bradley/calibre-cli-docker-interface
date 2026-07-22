@@ -99,6 +99,19 @@ CREATE TABLE comments (
     text TEXT NOT NULL COLLATE NOCASE,
     UNIQUE(book)
 );
+
+CREATE TABLE publishers (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL COLLATE NOCASE,
+    UNIQUE(name)
+);
+
+CREATE TABLE books_publishers_link (
+    id INTEGER PRIMARY KEY,
+    book INTEGER NOT NULL,
+    publisher INTEGER NOT NULL,
+    UNIQUE(book)
+);
 """
 
 
@@ -254,6 +267,21 @@ def main() -> None:
             conn.execute(
                 "INSERT INTO identifiers(book, type, val) VALUES (?, ?, ?)",
                 (book_id, typ, val),
+            )
+
+        # Seed publisher + comments on the first book so get_book's edit-form
+        # fields are exercised.
+        if book_id == 1:
+            pub = conn.execute(
+                "INSERT INTO publishers(name) VALUES (?)", ("Tor Books",)
+            ).lastrowid
+            conn.execute(
+                "INSERT INTO books_publishers_link(book, publisher) VALUES (?, ?)",
+                (book_id, pub),
+            )
+            conn.execute(
+                "INSERT INTO comments(book, text) VALUES (?, ?)",
+                (book_id, "A great sci-fi novel."),
             )
 
         # Create the on-disk book folder and stub files so get_format_path /

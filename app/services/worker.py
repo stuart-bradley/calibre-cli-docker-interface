@@ -12,7 +12,7 @@ from typing import Literal
 
 log = logging.getLogger(__name__)
 
-JobKind = Literal["upload", "refresh", "convert", "send", "remove"]
+JobKind = Literal["upload", "refresh", "convert", "send", "remove", "edit"]
 JobState = Literal["queued", "running", "done", "failed"]
 BookState = Literal["pending", "running", "done", "skipped", "failed"]
 

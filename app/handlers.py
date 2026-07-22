@@ -337,12 +337,45 @@ def make_handlers(settings: Settings, device_state: DeviceState) -> dict[JobKind
         done = sum(1 for p in job.progress if p.state == "done")
         job.summary = f"removed {done} of {len(job.progress)}"
 
+    async def handle_edit(job: Job) -> None:
+        await _snapshot(settings)
+        bp = job.progress[0]
+        book = await asyncio.to_thread(db.get_book, settings.library_path, bp.book_id)
+        bp.title = book.title if book else f"<{bp.book_id}>"
+        bp.state = "running"
+
+        p = job.params
+        # WYSIWYG edit: the form submits every field pre-filled, so an empty value
+        # clears that field. Title stays required; authors default to Unknown.
+        fields: dict[str, str] = {
+            "title": p.get("title", "").strip() or bp.title,
+            "authors": p.get("authors", "").strip() or "Unknown",
+            "publisher": p.get("publisher", "").strip(),
+            "tags": p.get("tags", "").strip(),
+            "comments": p.get("comments", "").strip(),
+        }
+        series = p.get("series", "").strip()
+        fields["series"] = series
+        if series:
+            fields["series_index"] = p.get("series_index", "").strip() or "1"
+
+        existing = dict(book.identifiers) if book else {}
+        fields["identifiers"] = calibre_cli.merge_isbn_identifier(existing, p.get("isbn"))
+
+        ok, message = await asyncio.to_thread(
+            calibre_cli.set_book_metadata, settings.library_path, bp.book_id, fields
+        )
+        bp.state = "done" if ok else "error"
+        bp.message = message
+        job.summary = f"edited {bp.title}" if ok else message
+
     return {
         "upload": handle_upload,
         "refresh": handle_refresh,
         "convert": handle_convert,
         "send": handle_send,
         "remove": handle_remove,
+        "edit": handle_edit,
     }
 
 

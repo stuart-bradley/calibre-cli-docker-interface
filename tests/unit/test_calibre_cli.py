@@ -310,6 +310,47 @@ def test_recover_annas_archive_metadata_ignores_normal_titles():
     assert calibre_cli._recover_annas_archive_metadata(None) == (None, None, None)
 
 
+# --- edit metadata ------------------------------------------------------------
+
+
+def test_merge_isbn_preserves_other_identifiers():
+    val = calibre_cli.merge_isbn_identifier({"mobi-asin": "B08X", "isbn": "old"}, "9780135398579")
+    parts = dict(p.split(":", 1) for p in val.split(","))
+    assert parts["isbn"] == "9780135398579"
+    assert parts["mobi-asin"] == "B08X"
+
+
+def test_merge_isbn_clears_isbn_when_blank():
+    val = calibre_cli.merge_isbn_identifier({"mobi-asin": "B08X", "isbn": "old"}, "")
+    assert val == "mobi-asin:B08X"
+
+
+def test_set_book_metadata_argv_and_success(stub_run, run_calls):
+    stub_run(_cp(returncode=0))
+    ok, msg = calibre_cli.set_book_metadata(LIB, 7, {"title": "New", "tags": "a,b"})
+    assert ok is True
+    argv = run_calls[-1]
+    assert argv[:2] == ["calibredb", "set_metadata"]
+    assert "title:New" in _argv_after(argv, "--field")
+    assert "tags:a,b" in _argv_after(argv, "--field")
+
+
+def test_set_book_metadata_reports_failure(stub_run):
+    stub_run(_cp(stderr="boom", returncode=1))
+    ok, msg = calibre_cli.set_book_metadata(LIB, 7, {"title": "New"})
+    assert ok is False
+    assert "boom" in msg
+
+
+def test_set_book_metadata_detects_concurrent_calibre(stub_run):
+    # calibredb exits 0 but silently aborts when another calibre process holds
+    # the library — must be reported as a failure, not a false success.
+    stub_run(_cp(stdout="Another calibre program such as calibre-server is running", returncode=0))
+    ok, msg = calibre_cli.set_book_metadata(LIB, 7, {"title": "New"})
+    assert ok is False
+    assert "another calibre process" in msg.lower()
+
+
 # --- convert_book -------------------------------------------------------------
 
 

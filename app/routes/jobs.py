@@ -16,6 +16,37 @@ def _book_ids(book_id: list[int]) -> list[int]:
     return list(dict.fromkeys(book_id))  # dedupe, preserve order
 
 
+@router.post("/book/{book_id}/metadata")
+def edit_metadata(
+    request: Request,
+    book_id: int,
+    title: str = Form(...),
+    authors: str = Form(""),
+    isbn: str = Form(""),
+    publisher: str = Form(""),
+    tags: str = Form(""),
+    series: str = Form(""),
+    series_index: str = Form(""),
+    comments: str = Form(""),
+):
+    worker = request.app.state.worker
+    worker.enqueue(
+        "edit",
+        book_ids=[book_id],
+        params={
+            "title": title,
+            "authors": authors,
+            "isbn": isbn,
+            "publisher": publisher,
+            "tags": tags,
+            "series": series,
+            "series_index": series_index,
+            "comments": comments,
+        },
+    )
+    return RedirectResponse("/jobs", status_code=303)
+
+
 @router.post("/batch/refresh")
 def batch_refresh(
     request: Request,

@@ -99,6 +99,13 @@ dialog.cwc-modal label { display: block; margin: 0.25rem 0; }
 dialog.cwc-modal label.checkbox-row { display: flex; align-items: center; gap: 0.4rem; margin: 0.5rem 0; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 1rem; }
 dialog.cwc-modal-wide { max-width: 48rem; }
+label.field-row { display: grid; grid-template-columns: 6rem 1fr; align-items: center;
+  gap: 0.5rem; margin: 0.4rem 0; }
+label.field-row > span { color: var(--muted); font-size: 0.85rem; }
+label.field-row input, label.field-row textarea { width: 100%; box-sizing: border-box; }
+.field-hint { color: var(--muted); font-size: 0.8rem; margin: 0.2rem 0 0.6rem; }
+.cwc-warn { background: rgba(220, 160, 0, 0.12); border: 1px solid rgba(220, 160, 0, 0.4);
+  border-radius: 6px; padding: 0.5rem 0.7rem; margin: 0.5rem 0; font-size: 0.9rem; }
 table.convert-preview { width: 100%; border-collapse: collapse; margin: 0.5rem 0; font-size: 0.9rem; }
 table.convert-preview th, table.convert-preview td { padding: 0.3rem 0.5rem; text-align: left;
   border-bottom: 1px solid var(--border); }

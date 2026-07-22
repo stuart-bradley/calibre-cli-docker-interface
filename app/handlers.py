@@ -360,7 +360,9 @@ def make_handlers(settings: Settings, device_state: DeviceState) -> dict[JobKind
             fields["series_index"] = p.get("series_index", "").strip() or "1"
 
         existing = dict(book.identifiers) if book else {}
-        fields["identifiers"] = calibre_cli.merge_isbn_identifier(existing, p.get("isbn"))
+        fields["identifiers"] = calibre_cli.merge_identifiers(
+            existing, {"isbn": p.get("isbn"), "amazon": p.get("asin")}
+        )
 
         ok, message = await asyncio.to_thread(
             calibre_cli.set_book_metadata, settings.library_path, bp.book_id, fields

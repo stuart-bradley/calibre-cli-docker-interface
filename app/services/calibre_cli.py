@@ -173,20 +173,6 @@ def _present_fields_from_opf(opf_xml: str) -> set[str]:
     return present
 
 
-def set_cover(library_path: Path, book_id: int, cover_path: Path) -> bool:
-    proc = _run(
-        [
-            "calibredb",
-            "set_cover",
-            "--library-path",
-            str(library_path),
-            str(book_id),
-            str(cover_path),
-        ]
-    )
-    return proc.returncode == 0
-
-
 def _title_and_authors_from_opf(opf_xml: str) -> tuple[str | None, list[str]]:
     if not opf_xml.strip():
         return None, []
@@ -235,17 +221,29 @@ def _recover_annas_archive_metadata(
     return rec_title, rec_author, _extract_isbn(title)
 
 
-def merge_isbn_identifier(existing: dict[str, str], isbn: str | None) -> str:
-    """Build the calibredb ``identifiers`` field value, updating just the ISBN
-    while preserving other identifiers (e.g. mobi-asin). Empty ISBN drops it.
+_ISBN10_RE = re.compile(r"^\d{9}[\dXx]$")
 
-    calibredb replaces the whole identifiers set, so the full merged list must be
-    passed. Format: ``isbn:XXXX,mobi-asin:YYYY``. Returns "" to clear all.
+
+def looks_like_isbn10(value: str) -> bool:
+    """True if value is ISBN-10 shaped (9 digits + digit/X). Kindle ASINs start
+    with a letter (B0…) so they never match — only print-book ASINs, which are
+    typically the ISBN-10, do."""
+    return bool(_ISBN10_RE.match((value or "").strip()))
+
+
+def merge_identifiers(existing: dict[str, str], updates: dict[str, str | None]) -> str:
+    """Build the calibredb ``identifiers`` field value, applying updates onto the
+    existing set (a blank/None value removes that type). calibredb replaces the
+    whole set, so the full merged list must be passed. Format
+    ``isbn:XXXX,amazon:YYYY``; returns "" to clear all.
     """
-    merged = {k: v for k, v in existing.items() if k.lower() != "isbn"}
-    isbn = (isbn or "").strip()
-    if isbn:
-        merged["isbn"] = isbn
+    merged = dict(existing)
+    for typ, val in updates.items():
+        val = (val or "").strip()
+        if val:
+            merged[typ] = val
+        else:
+            merged.pop(typ, None)
     return ",".join(f"{k}:{v}" for k, v in merged.items())
 
 
@@ -314,10 +312,20 @@ def refresh_metadata(
     if rec_isbn:
         identifiers.setdefault("isbn", rec_isbn)
 
+    # Fall back to an ASIN only when it's actually an ISBN-10 (print-book ASINs);
+    # Kindle B0… ASINs aren't looked up by Google Books / Open Library.
+    isbn = identifiers.get("isbn")
+    if not isbn:
+        for key in ("amazon", "asin", "mobi-asin"):
+            candidate = identifiers.get(key)
+            if candidate and looks_like_isbn10(candidate):
+                isbn = candidate
+                break
+
     fetched = book_metadata.fetch(
         title=title,
         authors=authors,
-        isbn=identifiers.get("isbn"),
+        isbn=isbn,
         google_api_key=api_key,
         country=country,
     )
@@ -342,29 +350,30 @@ def refresh_metadata(
     else:
         to_apply = fetched_fields
 
-    cover_applied = False
-    if fetch_covers and fetched.cover_url:
-        # In fill_blanks only set a cover if the book has none; overwrite replaces.
-        should_apply = mode == "overwrite" or _db.get_cover_path(library_path, book_id) is None
-        if should_apply:
-            with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp:
+        cover_applied = False
+        if fetch_covers and fetched.cover_url:
+            # In fill_blanks only set a cover if the book has none; overwrite replaces.
+            should_apply = mode == "overwrite" or _db.get_cover_path(library_path, book_id) is None
+            if should_apply:
                 cover_dest = Path(tmp) / f"{book_id}-cover.jpg"
                 if book_metadata.download_cover(fetched.cover_url, cover_dest):
-                    cover_applied = set_cover(library_path, book_id, cover_dest)
+                    # calibredb has no set_cover command; a cover is applied via a
+                    # set_metadata `cover` field pointing at the downloaded image.
+                    to_apply["cover"] = str(cover_dest)
+                    cover_applied = True
 
-    if not to_apply and not cover_applied:
-        return RefreshResult(book_id=book_id, state="fetched", message="no new fields to apply")
+        if not to_apply:
+            return RefreshResult(book_id=book_id, state="fetched", message="no new fields to apply")
 
-    if to_apply:
-        argv = _set_metadata_argv(library_path, book_id, to_apply)
-        proc = _run(argv)
-        if proc.returncode != 0:
-            msg = (proc.stderr or proc.stdout).strip()
-            return RefreshResult(book_id=book_id, state="error", message=msg)
+        ok, message = set_book_metadata(library_path, book_id, to_apply)
+        if not ok:
+            return RefreshResult(book_id=book_id, state="error", message=message)
 
+    field_count = len(to_apply) - (1 if cover_applied else 0)
     parts = []
-    if to_apply:
-        parts.append(f"updated {len(to_apply)} fields")
+    if field_count:
+        parts.append(f"updated {field_count} fields")
     if cover_applied:
         parts.append("cover applied")
     return RefreshResult(

@@ -19,6 +19,15 @@
     <p class="field-hint">ISBN gives the most reliable metadata match. One ISBN is
       enough — the 13-digit form is preferred.</p>
     <label class="field-row">
+      <span>ASIN</span>
+      <input type="text" name="asin"
+             value="{{ book.identifiers.get('amazon') or book.identifiers.get('mobi-asin', '') }}"
+             placeholder="B08FHBV4ZX / 0135398576">
+    </label>
+    <p class="field-hint">Amazon ID. Used for lookup only when it's actually a
+      10-digit ISBN (common for print books); Kindle ASINs (B0…) can't be looked
+      up — set the ISBN for those.</p>
+    <label class="field-row">
       <span>Publisher</span>
       <input type="text" name="publisher" value="{{ book.publisher or '' }}">
     </label>

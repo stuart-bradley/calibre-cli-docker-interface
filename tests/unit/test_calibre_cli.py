@@ -150,7 +150,7 @@ def _stub_refresh(
         run_calls.append(argv)
         if argv[:2] == ["calibredb", "show_metadata"]:
             return _cp(stdout=existing_opf)
-        return _cp(returncode=0)  # set_metadata / set_cover
+        return _cp(returncode=0)  # set_metadata (fields and/or cover)
 
     monkeypatch.setattr(calibre_cli, "_run", fake_run)
 
@@ -209,7 +209,13 @@ def test_refresh_no_match_when_google_returns_nothing(monkeypatch, run_calls):
 
 
 def _did_set_cover(run_calls) -> bool:
-    return any(a[:2] == ["calibredb", "set_cover"] for a in run_calls)
+    # A cover is applied via a set_metadata `cover:<path>` field (calibredb has
+    # no set_cover command).
+    return any(
+        a[:2] == ["calibredb", "set_metadata"]
+        and any(f.startswith("cover:") for f in _argv_after(a, "--field"))
+        for a in run_calls
+    )
 
 
 def test_refresh_fetch_covers_false_omits_cover(monkeypatch, run_calls):
@@ -310,19 +316,54 @@ def test_recover_annas_archive_metadata_ignores_normal_titles():
     assert calibre_cli._recover_annas_archive_metadata(None) == (None, None, None)
 
 
+def test_refresh_uses_isbn10_shaped_asin_when_no_isbn(monkeypatch, run_calls):
+    cap: dict = {}
+    _stub_refresh(
+        monkeypatch,
+        run_calls,
+        db_book=SimpleNamespace(title="Existing Title", identifiers={"amazon": "0135398576"}),
+        capture=cap,
+    )
+    calibre_cli.refresh_metadata(LIB, 7, mode="overwrite", api_key="k", fetch_covers=False)
+    assert cap["isbn"] == "0135398576"
+
+
+def test_refresh_ignores_kindle_asin_for_lookup(monkeypatch, run_calls):
+    cap: dict = {}
+    _stub_refresh(
+        monkeypatch,
+        run_calls,
+        db_book=SimpleNamespace(title="Existing Title", identifiers={"mobi-asin": "B08FHBV4ZX"}),
+        capture=cap,
+    )
+    calibre_cli.refresh_metadata(LIB, 7, mode="overwrite", api_key="k", fetch_covers=False)
+    assert cap["isbn"] is None
+
+
 # --- edit metadata ------------------------------------------------------------
 
 
-def test_merge_isbn_preserves_other_identifiers():
-    val = calibre_cli.merge_isbn_identifier({"mobi-asin": "B08X", "isbn": "old"}, "9780135398579")
+def test_merge_identifiers_updates_and_preserves():
+    val = calibre_cli.merge_identifiers(
+        {"mobi-asin": "B08X", "isbn": "old"},
+        {"isbn": "9780135398579", "amazon": "B08FHBV4ZX"},
+    )
     parts = dict(p.split(":", 1) for p in val.split(","))
     assert parts["isbn"] == "9780135398579"
-    assert parts["mobi-asin"] == "B08X"
+    assert parts["amazon"] == "B08FHBV4ZX"
+    assert parts["mobi-asin"] == "B08X"  # untouched
 
 
-def test_merge_isbn_clears_isbn_when_blank():
-    val = calibre_cli.merge_isbn_identifier({"mobi-asin": "B08X", "isbn": "old"}, "")
+def test_merge_identifiers_blank_removes():
+    val = calibre_cli.merge_identifiers({"mobi-asin": "B08X", "isbn": "old"}, {"isbn": ""})
     assert val == "mobi-asin:B08X"
+
+
+def test_looks_like_isbn10():
+    assert calibre_cli.looks_like_isbn10("0135398576")
+    assert calibre_cli.looks_like_isbn10("080442957X")
+    assert not calibre_cli.looks_like_isbn10("B08FHBV4ZX")  # Kindle ASIN
+    assert not calibre_cli.looks_like_isbn10("9780135398579")  # 13 digits
 
 
 def test_set_book_metadata_argv_and_success(stub_run, run_calls):

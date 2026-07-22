@@ -16,7 +16,7 @@
       <li><span class="label">Published</span> {{ book.pubdate.isoformat() if book.pubdate else "—" }}</li>
       <li><span class="label">Formats</span> {{ book.formats | join(", ") }}</li>
       {% for k, v in book.identifiers.items() %}
-        <li><span class="label">{{ k }}</span> {{ v }}</li>
+        <li><span class="label">{{ k | id_label }}</span> {{ v }}</li>
       {% endfor %}
     </ul>
     {% if not book.identifiers.get('isbn') %}

@@ -3,10 +3,11 @@ from __future__ import annotations
 import subprocess
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from app.services import calibre_cli
+from app.services import calibre_cli, db
 
 LIB = Path("/tmp/fake-library")
 
@@ -269,6 +270,87 @@ def test_refresh_no_match(stub_run):
     result = calibre_cli.refresh_metadata(LIB, 7, mode="fill_blanks", sources=["Amazon"])
 
     assert result.state == "no_match"
+
+
+def _fetch_argv(run_calls: list[list[str]]) -> list[str]:
+    return next(a for a in run_calls if a and a[0] == "fetch-ebook-metadata")
+
+
+def test_refresh_passes_isbn_and_asin_identifiers(stub_run, run_calls, monkeypatch):
+    monkeypatch.setattr(
+        db,
+        "get_book",
+        lambda lp, bid: SimpleNamespace(
+            title="Carl's Doomsday Scenario",
+            identifiers={"isbn": "9780008498269", "mobi-asin": "B08PBCD9Y7"},
+        ),
+    )
+    stub_run(
+        _cp(stdout=_OPF_WITH_TITLE_AND_AUTHOR),  # show_metadata
+        _cp(stdout=_OPF_FETCHED),  # fetch-ebook-metadata
+        _cp(returncode=0),  # set_metadata
+    )
+
+    calibre_cli.refresh_metadata(
+        LIB, 7, mode="overwrite", sources=["Amazon.com"], fetch_covers=False
+    )
+
+    fetch_argv = _fetch_argv(run_calls)
+    assert _argv_after(fetch_argv, "--isbn") == ["9780008498269"]
+    assert "amazon:B08PBCD9Y7" in _argv_after(fetch_argv, "--identifier")
+    assert _argv_after(fetch_argv, "--allowed-plugin") == ["Amazon.com"]
+
+
+def test_refresh_recovers_annas_archive_title_for_query(stub_run, run_calls, monkeypatch):
+    junk = (
+        "The Full English  A Journey in Search of a Country and its "
+        "-- Stuart Maconie -- S l, 2023 -- HarperCollins Publishers Ltd "
+        "-- isbn13 9780008498269 -- 091fabaf27040392e5ea47bc0dbbaee8 -- Anna’s Archive"
+    )
+    monkeypatch.setattr(
+        db,
+        "get_book",
+        lambda lp, bid: SimpleNamespace(title=junk, identifiers={}),
+    )
+    # show_metadata returns the junk title + Calibre's "Unknown" author placeholder.
+    junk_opf = _OPF_WITH_TITLE_AND_AUTHOR.replace("Existing Title", junk).replace(
+        "Existing Author", "Unknown"
+    )
+    stub_run(
+        _cp(stdout=junk_opf),  # show_metadata
+        _cp(stdout=_OPF_FETCHED),  # fetch-ebook-metadata
+        _cp(returncode=0),  # set_metadata
+    )
+
+    calibre_cli.refresh_metadata(
+        LIB, 7, mode="overwrite", sources=["Amazon.com"], fetch_covers=False
+    )
+
+    fetch_argv = _fetch_argv(run_calls)
+    assert _argv_after(fetch_argv, "--title") == [
+        "The Full English A Journey in Search of a Country and its"
+    ]
+    assert _argv_after(fetch_argv, "--authors") == ["Stuart Maconie"]
+    assert _argv_after(fetch_argv, "--isbn") == ["9780008498269"]
+
+
+def test_recover_annas_archive_metadata_parses_fields():
+    junk = (
+        "The Full English  A Journey in Search of a Country and its "
+        "-- Stuart Maconie -- S l, 2023 -- HarperCollins Publishers Ltd "
+        "-- isbn13 9780008498269 -- 091fabaf27040392e5ea47bc0dbbaee8 -- Anna’s Archive"
+    )
+    title, author, isbn = calibre_cli._recover_annas_archive_metadata(junk)
+    assert title == "The Full English A Journey in Search of a Country and its"
+    assert author == "Stuart Maconie"
+    assert isbn == "9780008498269"
+
+
+def test_recover_annas_archive_metadata_ignores_normal_titles():
+    assert calibre_cli._recover_annas_archive_metadata(
+        "Carl's Doomsday Scenario: Dungeon Crawler Carl Book 2"
+    ) == (None, None, None)
+    assert calibre_cli._recover_annas_archive_metadata(None) == (None, None, None)
 
 
 # --- convert_book -------------------------------------------------------------

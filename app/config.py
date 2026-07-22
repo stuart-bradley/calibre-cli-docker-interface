@@ -20,8 +20,14 @@ class Settings(BaseSettings):
 
     port: int = Field(default=8084, validation_alias="CALIBRE_WEB_CLI_PORT")
     password: str | None = Field(default=None, validation_alias="CALIBRE_WEB_CLI_PASSWORD")
+    # Values must be the exact Calibre plugin names passed to
+    # `fetch-ebook-metadata --allowed-plugin`. Only "Amazon.com" reliably returns
+    # results in this container: "Google" hits a dead feeds API (HTTP 500) and
+    # "Open Library" does not participate in the identify flow. Amazon works only
+    # with its `server` pref set to "amazon" (seeded by entrypoint.sh).
     metadata_sources: Annotated[list[str], NoDecode] = Field(
-        default=["Amazon", "Google"], validation_alias="CALIBRE_WEB_CLI_METADATA_SOURCES"
+        default=["Amazon.com"],
+        validation_alias="CALIBRE_WEB_CLI_METADATA_SOURCES",
     )
     # AZW3/MOBI first because the Kindle library indexer only registers
     # Amazon-native formats. EPUB on the device is invisible to the library

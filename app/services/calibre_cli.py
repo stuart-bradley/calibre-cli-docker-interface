@@ -20,6 +20,17 @@ DUPLICATE_MARKER = "The following books were not added as they already exist in 
 
 _ADDED_RE = re.compile(r"Added book ids?:\s*([\d,\s]+)", re.IGNORECASE)
 
+# Anna's Archive dumps name files as "<title> -- <author> -- <place, year> --
+# <publisher> -- isbn13 <isbn> -- <hash> -- Anna's Archive" and Calibre imports
+# that whole string as the title (author "Unknown", no ISBN identifier). These
+# recover real query hints from that shape. The apostrophe in "Anna's" may be
+# straight (') or curly (’).
+_ANNAS_MARKER_RE = re.compile(r"Anna['’]s Archive\s*$", re.IGNORECASE)
+_ANNAS_ISBN_LABEL_RE = re.compile(
+    r"isbn(?:13|10)?\s*[:\-]?\s*([0-9][0-9Xx\-\s]{8,18}[0-9Xx])", re.IGNORECASE
+)
+_ISBN13_RE = re.compile(r"\b(97[89]\d{10})\b")
+
 
 RefreshMode = Literal["fill_blanks", "overwrite"]
 ConvertTarget = Literal["EPUB", "AZW3", "MOBI"]
@@ -157,11 +168,34 @@ def _present_fields_from_opf(opf_xml: str) -> set[str]:
     return present
 
 
+def _identifier_args(identifiers: dict[str, str]) -> list[str]:
+    """Map Calibre identifier types to fetch-ebook-metadata query flags.
+
+    ISBN goes through the dedicated ``--isbn`` flag; ASIN variants (Kindle books
+    store ``mobi-asin``) become ``--identifier amazon:<asin>`` so the Amazon.com
+    plugin can do an exact lookup; anything else is passed through verbatim.
+    """
+    args: list[str] = []
+    for typ, val in identifiers.items():
+        val = (val or "").strip()
+        if not val:
+            continue
+        t = typ.lower()
+        if t == "isbn":
+            args.extend(["--isbn", val])
+        elif t in ("mobi-asin", "asin", "amazon"):
+            args.extend(["--identifier", f"amazon:{val}"])
+        else:
+            args.extend(["--identifier", f"{t}:{val}"])
+    return args
+
+
 def _fetch_metadata_opf(
-    book_id: int,
     sources: list[str],
-    opf_hint: str,
     *,
+    title: str | None,
+    authors: list[str],
+    identifiers: dict[str, str],
     cover_dest: Path | None = None,
 ) -> tuple[str | None, str]:
     args = ["fetch-ebook-metadata", "--opf"]
@@ -170,12 +204,13 @@ def _fetch_metadata_opf(
     for src in sources:
         args.extend(["--allowed-plugin", src])
 
-    # fetch-ebook-metadata needs query hints; pull title + authors from the existing OPF.
-    title, authors = _title_and_authors_from_opf(opf_hint)
+    # fetch-ebook-metadata needs query hints. Identifiers (ISBN/ASIN) give the
+    # strongest, most reliable match; title + authors are the fallback.
     if title:
         args.extend(["--title", title])
     if authors:
         args.extend(["--authors", " & ".join(authors)])
+    args.extend(_identifier_args(identifiers))
 
     proc = _run(args)
     if proc.returncode != 0 or not (proc.stdout or "").strip():
@@ -214,6 +249,37 @@ def _title_and_authors_from_opf(opf_xml: str) -> tuple[str | None, list[str]]:
     return title, authors
 
 
+def _extract_isbn(text: str) -> str | None:
+    """Pull an ISBN-10/13 out of free text, preferring an explicit isbn label."""
+    m = _ANNAS_ISBN_LABEL_RE.search(text)
+    if m:
+        digits = re.sub(r"[^0-9Xx]", "", m.group(1)).upper()
+        if len(digits) in (10, 13):
+            return digits
+    m = _ISBN13_RE.search(text)
+    return m.group(1) if m else None
+
+
+def _recover_annas_archive_metadata(
+    title: str | None,
+) -> tuple[str | None, str | None, str | None]:
+    """Recover (title, author, isbn) from an Anna's Archive dump filename used
+    verbatim as a Calibre title. Returns (None, None, None) when the title is not
+    in that shape, so callers can safely apply it to every book.
+    """
+    if not title or not _ANNAS_MARKER_RE.search(title):
+        return None, None, None
+    parts = [p.strip() for p in title.split(" -- ")]
+    rec_title = re.sub(r"\s{2,}", " ", parts[0]).strip() or None
+    rec_author = None
+    if len(parts) > 1:
+        cand = parts[1]
+        # The author segment is a plain name — skip the isbn / hash / marker fields.
+        if cand and not cand.lower().startswith("isbn") and not _ANNAS_MARKER_RE.search(cand):
+            rec_author = cand
+    return rec_title, rec_author, _extract_isbn(title)
+
+
 def _set_metadata_argv(library_path: Path, book_id: int, fields: dict[str, str]) -> list[str]:
     argv = [
         "calibredb",
@@ -236,13 +302,39 @@ def refresh_metadata(
     fetch_covers: bool = True,
 ) -> RefreshResult:
     existing_opf = show_metadata_opf(library_path, book_id)
+    title, authors = _title_and_authors_from_opf(existing_opf)
+
+    # Identifiers (ASIN/ISBN) come from the reliable read-only SQLite layer, not
+    # the OPF. A failed read (e.g. missing DB in tests) falls back to OPF hints.
+    identifiers: dict[str, str] = {}
+    try:
+        from app.services import db as _db
+
+        book = _db.get_book(library_path, book_id)
+    except Exception:  # noqa: BLE001 - defensive; proceed with OPF-only hints
+        book = None
+    if book is not None:
+        identifiers = dict(book.identifiers)
+
+    # Books imported from Anna's Archive carry the whole dump filename as their
+    # title (author "Unknown", no ISBN). Recover real hints so lookups can match.
+    rec_title, rec_author, rec_isbn = _recover_annas_archive_metadata(
+        title or (book.title if book else None)
+    )
+    if rec_title:
+        title = rec_title
+    if rec_author and (not authors or authors == ["Unknown"]):
+        authors = [rec_author]
+    if rec_isbn:
+        identifiers.setdefault("isbn", rec_isbn)
 
     with tempfile.TemporaryDirectory() as tmp:
         cover_dest = Path(tmp) / f"{book_id}-cover.jpg" if fetch_covers else None
         fetched_opf, fetch_message = _fetch_metadata_opf(
-            book_id,
             sources,
-            existing_opf,
+            title=title,
+            authors=authors,
+            identifiers=identifiers,
             cover_dest=cover_dest,
         )
         if fetched_opf is None:

@@ -22,7 +22,8 @@ def _clear_env(monkeypatch):
         "TZ",
         "CALIBRE_WEB_CLI_PORT",
         "CALIBRE_WEB_CLI_PASSWORD",
-        "CALIBRE_WEB_CLI_METADATA_SOURCES",
+        "CALIBRE_WEB_CLI_GOOGLE_BOOKS_API_KEY",
+        "CALIBRE_WEB_CLI_GOOGLE_BOOKS_COUNTRY",
         "CALIBRE_WEB_CLI_DEVICE_FORMAT_ORDER",
         "CALIBRE_WEB_CLI_PAGE_SIZE",
         "CALIBRE_WEB_CLI_MTP_USB_IDS",
@@ -44,7 +45,8 @@ def test_defaults_with_only_required_set(_clear_env, monkeypatch):
     assert s.tz == "Europe/London"
     assert s.port == 8084
     assert s.password is None
-    assert s.metadata_sources == ["Amazon.com"]
+    assert s.google_books_api_key is None
+    assert s.google_books_country == "GB"
     assert s.device_format_order == ["AZW3", "MOBI", "PDF", "EPUB"]
     assert s.page_size == 48
     assert s.mtp_usb_ids == []
@@ -84,9 +86,9 @@ def test_mtp_usb_ids_parses_comma_list(_clear_env, monkeypatch):
 
 def test_csv_parsing_strips_whitespace(_clear_env, monkeypatch):
     monkeypatch.setenv("LIBRARY_PATH", "/tmp/library")
-    monkeypatch.setenv("CALIBRE_WEB_CLI_METADATA_SOURCES", " Amazon , Google , OpenLibrary ")
+    monkeypatch.setenv("CALIBRE_WEB_CLI_DEVICE_FORMAT_ORDER", " EPUB , AZW3 , MOBI ")
 
-    assert Settings().metadata_sources == ["Amazon", "Google", "OpenLibrary"]
+    assert Settings().device_format_order == ["EPUB", "AZW3", "MOBI"]
 
 
 def test_device_format_order_override(_clear_env, monkeypatch):

@@ -28,18 +28,18 @@ fi
 # Ensure /data is writable by the app user. `|| true` because the bind mount may
 # be owned by a different UID on the host and chown can fail without root caps.
 mkdir -p /data/snapshots
-
-# Seed Calibre's config + a writable HOME (CALIBRE_CONFIG_DIRECTORY and HOME are
-# set in the Dockerfile to live under /data). The Amazon.com metadata plugin's
-# `server` pref must be "amazon" — the default "auto" routes through Google/Bing
-# site:amazon.com searches that are bot-blocked in this container and return no
-# results. Written every start so the setting is guaranteed regardless of any
-# stale config on the persistent volume.
-mkdir -p "${CALIBRE_CONFIG_DIRECTORY:-/data/calibre-config}/metadata_sources" "${HOME:-/data/home}"
-printf '{\n  "server": "amazon"\n}\n' \
-  > "${CALIBRE_CONFIG_DIRECTORY:-/data/calibre-config}/metadata_sources/Amazon.com.json"
-
 chown -R "$PUID:$PGID" /data || true
+
+# calibredb resolves its config dir from the app user's home (~/.config/calibre).
+# useradd -M does not create that home, so calibredb prints "No write access to
+# .../.config/calibre using a temporary dir instead" to STDOUT — which corrupts
+# the OPF/command output the app parses (ParseError → empty metadata). Create a
+# writable home + config dir so calibredb stays silent.
+APP_HOME="$(getent passwd "$PUID" | cut -d: -f6)"
+if [ -n "$APP_HOME" ]; then
+  mkdir -p "$APP_HOME/.config/calibre"
+  chown -R "$PUID:$PGID" "$APP_HOME" || true
+fi
 
 # CRITICAL: --workers 1 is non-negotiable. The in-memory job queue lives in
 # this process; spawning multiple worker processes would silently break the

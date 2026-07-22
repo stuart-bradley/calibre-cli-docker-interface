@@ -133,7 +133,12 @@ def show_metadata_opf(library_path: Path, book_id: int) -> str:
             str(book_id),
         ]
     )
-    return proc.stdout or ""
+    out = proc.stdout or ""
+    # calibredb can append warnings after the OPF (e.g. "No write access to
+    # .../.config/calibre ...") which break XML parsing. Truncate at the root
+    # close tag so downstream ET.fromstring stays robust.
+    end = out.rfind("</package>")
+    return out[: end + len("</package>")] if end != -1 else out
 
 
 # OPF fields we care about for fill-blanks decisions. Mapped to calibredb
@@ -166,56 +171,6 @@ def _present_fields_from_opf(opf_xml: str) -> set[str]:
         elif (node.text or "").strip():
             present.add(field)
     return present
-
-
-def _identifier_args(identifiers: dict[str, str]) -> list[str]:
-    """Map Calibre identifier types to fetch-ebook-metadata query flags.
-
-    ISBN goes through the dedicated ``--isbn`` flag; ASIN variants (Kindle books
-    store ``mobi-asin``) become ``--identifier amazon:<asin>`` so the Amazon.com
-    plugin can do an exact lookup; anything else is passed through verbatim.
-    """
-    args: list[str] = []
-    for typ, val in identifiers.items():
-        val = (val or "").strip()
-        if not val:
-            continue
-        t = typ.lower()
-        if t == "isbn":
-            args.extend(["--isbn", val])
-        elif t in ("mobi-asin", "asin", "amazon"):
-            args.extend(["--identifier", f"amazon:{val}"])
-        else:
-            args.extend(["--identifier", f"{t}:{val}"])
-    return args
-
-
-def _fetch_metadata_opf(
-    sources: list[str],
-    *,
-    title: str | None,
-    authors: list[str],
-    identifiers: dict[str, str],
-    cover_dest: Path | None = None,
-) -> tuple[str | None, str]:
-    args = ["fetch-ebook-metadata", "--opf"]
-    if cover_dest is not None:
-        args.append(f"--cover={cover_dest}")
-    for src in sources:
-        args.extend(["--allowed-plugin", src])
-
-    # fetch-ebook-metadata needs query hints. Identifiers (ISBN/ASIN) give the
-    # strongest, most reliable match; title + authors are the fallback.
-    if title:
-        args.extend(["--title", title])
-    if authors:
-        args.extend(["--authors", " & ".join(authors)])
-    args.extend(_identifier_args(identifiers))
-
-    proc = _run(args)
-    if proc.returncode != 0 or not (proc.stdout or "").strip():
-        return None, (proc.stderr or proc.stdout or "no metadata returned").strip()
-    return proc.stdout, "fetched"
 
 
 def set_cover(library_path: Path, book_id: int, cover_path: Path) -> bool:
@@ -298,23 +253,23 @@ def refresh_metadata(
     book_id: int,
     *,
     mode: RefreshMode,
-    sources: list[str],
+    api_key: str | None,
+    country: str | None = None,
     fetch_covers: bool = True,
 ) -> RefreshResult:
+    from app.services import book_metadata
+    from app.services import db as _db
+
     existing_opf = show_metadata_opf(library_path, book_id)
     title, authors = _title_and_authors_from_opf(existing_opf)
 
-    # Identifiers (ASIN/ISBN) come from the reliable read-only SQLite layer, not
-    # the OPF. A failed read (e.g. missing DB in tests) falls back to OPF hints.
-    identifiers: dict[str, str] = {}
+    # Identifiers (ISBN) come from the reliable read-only SQLite layer, not the
+    # OPF. A failed read (e.g. missing DB in tests) falls back to OPF hints.
     try:
-        from app.services import db as _db
-
         book = _db.get_book(library_path, book_id)
     except Exception:  # noqa: BLE001 - defensive; proceed with OPF-only hints
         book = None
-    if book is not None:
-        identifiers = dict(book.identifiers)
+    identifiers = dict(book.identifiers) if book is not None else {}
 
     # Books imported from Anna's Archive carry the whole dump filename as their
     # title (author "Unknown", no ISBN). Recover real hints so lookups can match.
@@ -328,89 +283,64 @@ def refresh_metadata(
     if rec_isbn:
         identifiers.setdefault("isbn", rec_isbn)
 
-    with tempfile.TemporaryDirectory() as tmp:
-        cover_dest = Path(tmp) / f"{book_id}-cover.jpg" if fetch_covers else None
-        fetched_opf, fetch_message = _fetch_metadata_opf(
-            sources,
-            title=title,
-            authors=authors,
-            identifiers=identifiers,
-            cover_dest=cover_dest,
-        )
-        if fetched_opf is None:
-            lower = fetch_message.lower()
-            no_match = "no results" in lower or "no metadata" in lower
-            state = "no_match" if no_match else "error"
-            return RefreshResult(book_id=book_id, state=state, message=fetch_message)
+    fetched = book_metadata.fetch(
+        title=title,
+        authors=authors,
+        isbn=identifiers.get("isbn"),
+        google_api_key=api_key,
+        country=country,
+    )
+    if fetched is None:
+        return RefreshResult(book_id=book_id, state="no_match", message="no metadata match")
 
-        fetched_title, fetched_authors = _title_and_authors_from_opf(fetched_opf)
-        fetched_fields: dict[str, str] = {}
-        if fetched_title:
-            fetched_fields["title"] = fetched_title
-        if fetched_authors:
-            fetched_fields["authors"] = " & ".join(fetched_authors)
+    fetched_fields: dict[str, str] = {}
+    if fetched.title:
+        fetched_fields["title"] = fetched.title
+    if fetched.authors:
+        fetched_fields["authors"] = " & ".join(fetched.authors)
+    if fetched.comments:
+        fetched_fields["comments"] = fetched.comments
+    if fetched.publisher:
+        fetched_fields["publisher"] = fetched.publisher
+    if fetched.tags:
+        fetched_fields["tags"] = ", ".join(fetched.tags)
 
-        try:
-            root = ET.fromstring(fetched_opf)
-            desc = root.find(".//{http://purl.org/dc/elements/1.1/}description")
-            if desc is not None and (desc.text or "").strip():
-                fetched_fields["comments"] = (desc.text or "").strip()
-            publisher = root.find(".//{http://purl.org/dc/elements/1.1/}publisher")
-            if publisher is not None and (publisher.text or "").strip():
-                fetched_fields["publisher"] = (publisher.text or "").strip()
-            series = root.find(".//{http://www.idpf.org/2007/opf}meta[@name='calibre:series']")
-            if series is not None and series.get("content"):
-                fetched_fields["series"] = series.get("content", "")
-            subjects = [
-                (s.text or "").strip()
-                for s in root.findall(".//{http://purl.org/dc/elements/1.1/}subject")
-                if (s.text or "").strip()
-            ]
-            if subjects:
-                fetched_fields["tags"] = ", ".join(subjects)
-        except ET.ParseError:
-            pass
+    if mode == "fill_blanks":
+        present = _present_fields_from_opf(existing_opf)
+        to_apply = {k: v for k, v in fetched_fields.items() if k not in present}
+    else:
+        to_apply = fetched_fields
 
-        if mode == "fill_blanks":
-            present = _present_fields_from_opf(existing_opf)
-            to_apply = {k: v for k, v in fetched_fields.items() if k not in present}
-        else:
-            to_apply = fetched_fields
+    cover_applied = False
+    if fetch_covers and fetched.cover_url:
+        # In fill_blanks only set a cover if the book has none; overwrite replaces.
+        should_apply = mode == "overwrite" or _db.get_cover_path(library_path, book_id) is None
+        if should_apply:
+            with tempfile.TemporaryDirectory() as tmp:
+                cover_dest = Path(tmp) / f"{book_id}-cover.jpg"
+                if book_metadata.download_cover(fetched.cover_url, cover_dest):
+                    cover_applied = set_cover(library_path, book_id, cover_dest)
 
-        cover_applied = False
-        if fetch_covers and cover_dest is not None and cover_dest.exists():
-            # In fill_blanks: only set cover if the book has none.
-            # In overwrite: always replace.
-            from app.services import db as _db
+    if not to_apply and not cover_applied:
+        return RefreshResult(book_id=book_id, state="fetched", message="no new fields to apply")
 
-            should_apply = mode == "overwrite" or _db.get_cover_path(library_path, book_id) is None
-            if should_apply:
-                cover_applied = set_cover(library_path, book_id, cover_dest)
+    if to_apply:
+        argv = _set_metadata_argv(library_path, book_id, to_apply)
+        proc = _run(argv)
+        if proc.returncode != 0:
+            msg = (proc.stderr or proc.stdout).strip()
+            return RefreshResult(book_id=book_id, state="error", message=msg)
 
-        if not to_apply and not cover_applied:
-            return RefreshResult(
-                book_id=book_id,
-                state="fetched",
-                message="no new fields to apply",
-            )
-
-        if to_apply:
-            argv = _set_metadata_argv(library_path, book_id, to_apply)
-            proc = _run(argv)
-            if proc.returncode != 0:
-                msg = (proc.stderr or proc.stdout).strip()
-                return RefreshResult(book_id=book_id, state="error", message=msg)
-
-        parts = []
-        if to_apply:
-            parts.append(f"updated {len(to_apply)} fields")
-        if cover_applied:
-            parts.append("cover applied")
-        return RefreshResult(
-            book_id=book_id,
-            state="fetched",
-            message="; ".join(parts) or "nothing to do",
-        )
+    parts = []
+    if to_apply:
+        parts.append(f"updated {len(to_apply)} fields")
+    if cover_applied:
+        parts.append("cover applied")
+    return RefreshResult(
+        book_id=book_id,
+        state="fetched",
+        message="; ".join(parts) or "nothing to do",
+    )
 
 
 def _sibling_cover(src: Path) -> Path | None:

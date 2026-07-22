@@ -16,6 +16,7 @@ async def _drain_background_tasks() -> None:
     if pending:
         await asyncio.gather(*pending, return_exceptions=True)
 
+
 # ---------------------------------------------------------------------------
 # _detect_kindle_via_sysfs — pure sysfs USB presence + identity check
 # ---------------------------------------------------------------------------

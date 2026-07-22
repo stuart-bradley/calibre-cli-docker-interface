@@ -26,8 +26,25 @@ from app.templating import STATIC_DIR
 log = logging.getLogger(__name__)
 
 
+def _configure_logging(level: str) -> None:
+    """Route app-module logs (e.g. `calibre: …` and job outcomes) to stdout.
+
+    Uvicorn configures only its own loggers, leaving the root logger without a
+    handler, so app `log.info(...)` calls are otherwise dropped. Attach a handler
+    to the root logger idempotently and set the level from config.
+    """
+    root = logging.getLogger()
+    if not any(getattr(h, "_calibre_web_cli", False) for h in root.handlers):
+        handler = logging.StreamHandler()
+        handler._calibre_web_cli = True  # type: ignore[attr-defined]
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        root.addHandler(handler)
+    root.setLevel(level.upper())
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or get_settings()
+    _configure_logging(settings.log_level)
 
     if not settings.mtp_usb_ids:
         log.warning(

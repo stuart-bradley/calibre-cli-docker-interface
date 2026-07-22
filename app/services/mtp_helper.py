@@ -121,9 +121,7 @@ class _Backend(Protocol):
     def close(self, dev: object) -> None: ...
     def manufacturer(self, dev: object) -> str: ...
     def model(self, dev: object) -> str: ...
-    def list_folder(
-        self, dev: object, storage_id: int, parent_id: int
-    ) -> list[_Entry]: ...
+    def list_folder(self, dev: object, storage_id: int, parent_id: int) -> list[_Entry]: ...
     def send_file(
         self,
         dev: object,
@@ -311,9 +309,7 @@ class _CtypesBackend:
         s = self._libmtp.LIBMTP_Get_Modelname(dev) or b""
         return s.decode(errors="replace")
 
-    def list_folder(
-        self, dev: object, storage_id: int, parent_id: int
-    ) -> list[_Entry]:
+    def list_folder(self, dev: object, storage_id: int, parent_id: int) -> list[_Entry]:
         head = self._libmtp.LIBMTP_Get_Files_And_Folders(
             dev, c_uint32(storage_id), c_uint32(parent_id)
         )
@@ -418,9 +414,7 @@ def _open_device() -> Iterator[tuple[object, str, str, str]]:
         chosen_pid = pid
         break
     if chosen is None:
-        raise MTPHelperError(
-            f"no MTP device matched USB ID filter {sorted(wanted)!r}"
-        )
+        raise MTPHelperError(f"no MTP device matched USB ID filter {sorted(wanted)!r}")
     dev = backend.open(chosen)
     try:
         manuf = backend.manufacturer(dev) or ""
@@ -472,9 +466,7 @@ def _find_thumbnails_folder_id(dev: object) -> int | None:
 def _detect_blocking() -> DetectResult:
     try:
         with _open_device() as (_dev, vid, pid, name):
-            return DetectResult(
-                connected=True, device=Device(name=name, vid=vid, pid=pid)
-            )
+            return DetectResult(connected=True, device=Device(name=name, vid=vid, pid=pid))
     except MTPHelperError:
         return DetectResult(connected=False, device=None)
 
@@ -547,9 +539,7 @@ def _send_thumbnail_blocking(local_path: str, dest_name: str) -> str:
                 # this firmware.
                 with suppress(MTPHelperError):
                     backend.delete(dev, e.item_id)
-        backend.send_file(
-            dev, local_path, _DEFAULT_STORAGE_ID, thumb_folder_id, dest_name
-        )
+        backend.send_file(dev, local_path, _DEFAULT_STORAGE_ID, thumb_folder_id, dest_name)
         return f"system/thumbnails/{dest_name}"
 
 

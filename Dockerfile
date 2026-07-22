@@ -10,14 +10,9 @@ ARG CALIBRE_VERSION=9.8.0
 ARG CALIBRE_SHA256_AMD64=bab10c55562a2cdae140396d9a2c966511418059eb39d1e642b58254f60a2639
 ARG CALIBRE_SHA256_ARM64=e9ace1a39388b2ac2ba51450a2713a2bb4d1bd4d88af1af745238137838a5328
 
-# libasound2 provides libasound.so.2 — the sole system lib missing for
-# PyQt6.QtWebEngineCore. Without it the Amazon.com metadata plugin's Qt WebEngine
-# scraper fails to import ("libasound.so.2: cannot open shared object file") and
-# every metadata lookup returns no results.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       python3 python3-pip python3-venv \
       libmtp9 \
-      libasound2 \
       libegl1 libopengl0 libgl1 libglx-mesa0 \
       libfreetype6 libfontconfig1 libnss3 \
       libxcb-cursor0 libxkbcommon0 libxkbcommon-x11-0 \
@@ -66,20 +61,6 @@ WORKDIR /app
 # root and not writable by the unprivileged runtime user. Pin it to /data
 # so the image matches the bind-mount + entrypoint chown contract.
 ENV DATA_PATH=/data
-# Metadata download runs Calibre's Amazon.com plugin, whose scraper embeds
-# Chromium via Qt WebEngine. In this headless container that needs:
-#   - offscreen Qt platform (no display),
-#   - Chromium's sandbox disabled (no userns/CAP_SYS_ADMIN here — it otherwise
-#     aborts with "Running as root without --no-sandbox is not supported"),
-#   - a writable HOME + config dir (entrypoint creates and chowns these).
-# The Amazon plugin's `server` pref is seeded to "amazon" by entrypoint.sh: the
-# default "auto" routes lookups through Google/Bing site:amazon.com searches,
-# which are bot-blocked here and return nothing; "amazon" queries Amazon
-# directly (reachable) and matches by ASIN/ISBN/title.
-ENV QT_QPA_PLATFORM=offscreen \
-    QTWEBENGINE_CHROMIUM_FLAGS="--no-sandbox --disable-gpu" \
-    CALIBRE_CONFIG_DIRECTORY=/data/calibre-config \
-    HOME=/data/home
 # Copy everything pip needs to build the wheel: pyproject.toml declares
 # `readme = "README.md"` so hatchling reads it during metadata generation.
 COPY pyproject.toml README.md /app/

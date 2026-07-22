@@ -190,7 +190,8 @@ def make_handlers(settings: Settings, device_state: DeviceState) -> dict[JobKind
                 settings.library_path,
                 bp.book_id,
                 mode=mode,
-                sources=settings.metadata_sources,
+                api_key=settings.google_books_api_key,
+                country=settings.google_books_country,
                 fetch_covers=fetch_covers,
             )
             bp.message = result.message

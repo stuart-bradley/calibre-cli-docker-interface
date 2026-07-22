@@ -20,14 +20,15 @@ class Settings(BaseSettings):
 
     port: int = Field(default=8084, validation_alias="CALIBRE_WEB_CLI_PORT")
     password: str | None = Field(default=None, validation_alias="CALIBRE_WEB_CLI_PASSWORD")
-    # Values must be the exact Calibre plugin names passed to
-    # `fetch-ebook-metadata --allowed-plugin`. Only "Amazon.com" reliably returns
-    # results in this container: "Google" hits a dead feeds API (HTTP 500) and
-    # "Open Library" does not participate in the identify flow. Amazon works only
-    # with its `server` pref set to "amazon" (seeded by entrypoint.sh).
-    metadata_sources: Annotated[list[str], NoDecode] = Field(
-        default=["Amazon.com"],
-        validation_alias="CALIBRE_WEB_CLI_METADATA_SOURCES",
+    # Metadata refresh queries the Google Books API directly (Calibre's bundled
+    # source plugins are unreliable in this headless container). The API key is
+    # required for meaningful quota — without it Google returns HTTP 429. Country
+    # is an ISO-3166-1 code sent with each query (some regions need it).
+    google_books_api_key: str | None = Field(
+        default=None, validation_alias="CALIBRE_WEB_CLI_GOOGLE_BOOKS_API_KEY"
+    )
+    google_books_country: str = Field(
+        default="GB", validation_alias="CALIBRE_WEB_CLI_GOOGLE_BOOKS_COUNTRY"
     )
     # AZW3/MOBI first because the Kindle library indexer only registers
     # Amazon-native formats. EPUB on the device is invisible to the library
@@ -44,8 +45,9 @@ class Settings(BaseSettings):
     snapshot_retention_days: int = Field(
         default=14, validation_alias="CALIBRE_WEB_CLI_SNAPSHOT_RETENTION_DAYS"
     )
+    log_level: str = Field(default="INFO", validation_alias="CALIBRE_WEB_CLI_LOG_LEVEL")
 
-    @field_validator("metadata_sources", "device_format_order", "mtp_usb_ids", mode="before")
+    @field_validator("device_format_order", "mtp_usb_ids", mode="before")
     @classmethod
     def _parse_csv(cls, value: str | list[str] | None) -> list[str]:
         if value is None or value == "":

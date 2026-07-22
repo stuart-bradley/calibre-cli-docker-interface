@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.services import calibre_cli, db
+from app.services import book_metadata, calibre_cli, db
+from app.services.book_metadata import BookMetadata
 
 LIB = Path("/tmp/fake-library")
 
@@ -80,6 +81,26 @@ def test_add_book_failure(stub_run):
     assert "No such file" in result.message
 
 
+# --- show_metadata_opf --------------------------------------------------------
+
+
+def test_show_metadata_opf_strips_trailing_warning(stub_run):
+    # calibredb (as the unprivileged user) may append a config warning after the
+    # OPF; it must be stripped so the XML parses.
+    opf = (
+        "<?xml version='1.0'?>\n<package><metadata>"
+        "<dc:title xmlns:dc='http://purl.org/dc/elements/1.1/'>T</dc:title>"
+        "</metadata></package>\n"
+        "No write access to /home/appuser/.config/calibre using a temporary dir instead\n"
+    )
+    stub_run(_cp(stdout=opf))
+
+    result = calibre_cli.show_metadata_opf(LIB, 7)
+
+    assert result.endswith("</package>")
+    assert "No write access" not in result
+
+
 # --- refresh_metadata ---------------------------------------------------------
 
 
@@ -100,238 +121,174 @@ _OPF_EMPTY = """<?xml version="1.0" encoding="UTF-8"?>
 </package>
 """
 
-_OPF_FETCHED = """<?xml version="1.0" encoding="UTF-8"?>
-<package xmlns="http://www.idpf.org/2007/opf">
-  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf">
-    <dc:title>Fetched Title</dc:title>
-    <dc:creator>Fetched Author</dc:creator>
-    <dc:description>A great book.</dc:description>
-    <dc:publisher>Tor</dc:publisher>
-    <meta name="calibre:series" content="My Series"/>
-    <dc:subject>sci-fi</dc:subject>
-  </metadata>
-</package>
-"""
+_GB = BookMetadata(
+    title="Fetched Title",
+    authors=["Fetched Author"],
+    comments="A great book.",
+    publisher="Tor",
+    tags=["sci-fi"],
+    isbn="9780000000001",
+    cover_url="https://covers.example/1.jpg",
+)
 
 
-def test_refresh_fill_blanks_skips_present_fields(stub_run, run_calls):
-    stub_run(
-        _cp(stdout=_OPF_WITH_TITLE_AND_AUTHOR),  # show_metadata
-        _cp(stdout=_OPF_FETCHED),  # fetch-ebook-metadata
-        _cp(returncode=0),  # set_metadata
-    )
-
-    result = calibre_cli.refresh_metadata(LIB, 7, mode="fill_blanks", sources=["Amazon", "Google"])
-
-    assert result.state == "fetched"
-    set_metadata_argv = run_calls[-1]
-    fields = _argv_after(set_metadata_argv, "--field")
-    field_names = [f.split(":", 1)[0] for f in fields]
-    assert "title" not in field_names  # present in existing → skip
-    assert "authors" not in field_names  # present in existing → skip
-    assert "comments" in field_names  # absent in existing → apply
-    assert "series" in field_names
-    assert "publisher" in field_names
-    assert "tags" in field_names
-
-
-def test_refresh_overwrite_passes_all_fields(stub_run, run_calls):
-    stub_run(
-        _cp(stdout=_OPF_WITH_TITLE_AND_AUTHOR),
-        _cp(stdout=_OPF_FETCHED),
-        _cp(returncode=0),
-    )
-
-    result = calibre_cli.refresh_metadata(LIB, 7, mode="overwrite", sources=["Amazon", "Google"])
-
-    assert result.state == "fetched"
-    set_metadata_argv = run_calls[-1]
-    field_names = [f.split(":", 1)[0] for f in _argv_after(set_metadata_argv, "--field")]
-    assert {"title", "authors", "comments", "series", "publisher", "tags"} <= set(field_names)
-
-
-def _refresh_with_cover_stub(monkeypatch, run_calls, *, existing_cover: Path | None):
-    """Stub `_run` so that fetch-ebook-metadata writes a fake cover when --cover= is passed.
-    Also stub db.get_cover_path to control "book has cover already" state."""
-    procs = {
-        "show_metadata": _cp(stdout=_OPF_WITH_TITLE_AND_AUTHOR),
-        "fetch": _cp(stdout=_OPF_FETCHED),
-        "set_cover": _cp(returncode=0),
-        "set_metadata": _cp(returncode=0),
-    }
+def _stub_refresh(
+    monkeypatch,
+    run_calls,
+    *,
+    existing_opf=_OPF_WITH_TITLE_AND_AUTHOR,
+    gb=_GB,
+    existing_cover: Path | None = None,
+    db_book=None,
+    cover_ok=True,
+    capture: dict | None = None,
+):
+    """Stub the Google Books fetch/cover download + calibredb read/write for a
+    refresh. `capture` receives the kwargs passed to google_books.fetch."""
 
     def fake_run(argv, *, input=None):
         run_calls.append(argv)
         if argv[:2] == ["calibredb", "show_metadata"]:
-            return procs["show_metadata"]
-        if argv[0] == "fetch-ebook-metadata":
-            cover_flag = next((a for a in argv if a.startswith("--cover=")), None)
-            if cover_flag:
-                Path(cover_flag.split("=", 1)[1]).write_bytes(b"\xff\xd8\xff\xe0fake")
-            return procs["fetch"]
-        if argv[:2] == ["calibredb", "set_cover"]:
-            return procs["set_cover"]
-        if argv[:2] == ["calibredb", "set_metadata"]:
-            return procs["set_metadata"]
-        return _cp(returncode=0)
+            return _cp(stdout=existing_opf)
+        return _cp(returncode=0)  # set_metadata / set_cover
 
     monkeypatch.setattr(calibre_cli, "_run", fake_run)
 
-    from app.services import db
+    def fake_fetch(**kwargs):
+        if capture is not None:
+            capture.update(kwargs)
+        return gb
 
+    def fake_download(url, dest, *, timeout=30):
+        if cover_ok:
+            Path(dest).write_bytes(b"\xff\xd8\xff\xe0fake")
+        return cover_ok
+
+    monkeypatch.setattr(book_metadata, "fetch", fake_fetch)
+    monkeypatch.setattr(book_metadata, "download_cover", fake_download)
+    monkeypatch.setattr(db, "get_book", lambda lp, bid: db_book)
     monkeypatch.setattr(db, "get_cover_path", lambda lp, bid: existing_cover)
 
 
-def test_refresh_fetch_covers_true_passes_cover_flag(monkeypatch, run_calls, tmp_path):
-    _refresh_with_cover_stub(monkeypatch, run_calls, existing_cover=None)
-
-    calibre_cli.refresh_metadata(
-        LIB,
-        7,
-        mode="fill_blanks",
-        sources=["Amazon"],
-        fetch_covers=True,
-    )
-
-    fetch_argv = next(a for a in run_calls if a[0] == "fetch-ebook-metadata")
-    assert any(a.startswith("--cover=") for a in fetch_argv)
+def _set_field_names(run_calls) -> list[str]:
+    argv = next(a for a in run_calls if a[:2] == ["calibredb", "set_metadata"])
+    return [f.split(":", 1)[0] for f in _argv_after(argv, "--field")]
 
 
-def test_refresh_fetch_covers_false_omits_cover_flag(monkeypatch, run_calls, tmp_path):
-    _refresh_with_cover_stub(monkeypatch, run_calls, existing_cover=None)
-
-    calibre_cli.refresh_metadata(
-        LIB,
-        7,
-        mode="fill_blanks",
-        sources=["Amazon"],
-        fetch_covers=False,
-    )
-
-    fetch_argv = next(a for a in run_calls if a[0] == "fetch-ebook-metadata")
-    assert not any(a.startswith("--cover=") for a in fetch_argv)
-    assert not any(a[:2] == ["calibredb", "set_cover"] for a in run_calls)
-
-
-def test_refresh_fill_blanks_skips_set_cover_when_cover_exists(monkeypatch, run_calls, tmp_path):
-    fake_cover = tmp_path / "existing-cover.jpg"
-    fake_cover.write_bytes(b"existing")
-    _refresh_with_cover_stub(monkeypatch, run_calls, existing_cover=fake_cover)
-
-    calibre_cli.refresh_metadata(
-        LIB,
-        7,
-        mode="fill_blanks",
-        sources=["Amazon"],
-        fetch_covers=True,
-    )
-
-    assert not any(a[:2] == ["calibredb", "set_cover"] for a in run_calls)
-
-
-def test_refresh_fill_blanks_applies_cover_when_missing(monkeypatch, run_calls):
-    _refresh_with_cover_stub(monkeypatch, run_calls, existing_cover=None)
+def test_refresh_fill_blanks_skips_present_fields(monkeypatch, run_calls):
+    _stub_refresh(monkeypatch, run_calls)
 
     result = calibre_cli.refresh_metadata(
-        LIB,
-        7,
-        mode="fill_blanks",
-        sources=["Amazon"],
-        fetch_covers=True,
+        LIB, 7, mode="fill_blanks", api_key="k", fetch_covers=False
     )
 
-    assert any(a[:2] == ["calibredb", "set_cover"] for a in run_calls)
-    assert "cover applied" in result.message
+    assert result.state == "fetched"
+    names = _set_field_names(run_calls)
+    assert "title" not in names  # present in existing → skip
+    assert "authors" not in names  # present in existing → skip
+    assert "comments" in names  # absent in existing → apply
+    assert "publisher" in names
+    assert "tags" in names
 
 
-def test_refresh_overwrite_always_applies_cover(monkeypatch, run_calls, tmp_path):
-    fake_cover = tmp_path / "existing-cover.jpg"
-    fake_cover.write_bytes(b"existing")
-    _refresh_with_cover_stub(monkeypatch, run_calls, existing_cover=fake_cover)
+def test_refresh_overwrite_passes_all_fields(monkeypatch, run_calls):
+    _stub_refresh(monkeypatch, run_calls)
 
-    result = calibre_cli.refresh_metadata(
-        LIB,
-        7,
-        mode="overwrite",
-        sources=["Amazon"],
-        fetch_covers=True,
-    )
+    result = calibre_cli.refresh_metadata(LIB, 7, mode="overwrite", api_key="k", fetch_covers=False)
 
-    assert any(a[:2] == ["calibredb", "set_cover"] for a in run_calls)
-    assert "cover applied" in result.message
+    assert result.state == "fetched"
+    assert {"title", "authors", "comments", "publisher", "tags"} <= set(_set_field_names(run_calls))
 
 
-def test_refresh_no_match(stub_run):
-    stub_run(
-        _cp(stdout=_OPF_EMPTY),
-        _cp(stdout="", stderr="No results found", returncode=1),
-    )
+def test_refresh_no_match_when_google_returns_nothing(monkeypatch, run_calls):
+    _stub_refresh(monkeypatch, run_calls, existing_opf=_OPF_EMPTY, gb=None)
 
-    result = calibre_cli.refresh_metadata(LIB, 7, mode="fill_blanks", sources=["Amazon"])
+    result = calibre_cli.refresh_metadata(LIB, 7, mode="fill_blanks", api_key="k")
 
     assert result.state == "no_match"
 
 
-def _fetch_argv(run_calls: list[list[str]]) -> list[str]:
-    return next(a for a in run_calls if a and a[0] == "fetch-ebook-metadata")
+def _did_set_cover(run_calls) -> bool:
+    return any(a[:2] == ["calibredb", "set_cover"] for a in run_calls)
 
 
-def test_refresh_passes_isbn_and_asin_identifiers(stub_run, run_calls, monkeypatch):
-    monkeypatch.setattr(
-        db,
-        "get_book",
-        lambda lp, bid: SimpleNamespace(
-            title="Carl's Doomsday Scenario",
-            identifiers={"isbn": "9780008498269", "mobi-asin": "B08PBCD9Y7"},
-        ),
+def test_refresh_fetch_covers_false_omits_cover(monkeypatch, run_calls):
+    _stub_refresh(monkeypatch, run_calls, existing_cover=None)
+
+    calibre_cli.refresh_metadata(LIB, 7, mode="fill_blanks", api_key="k", fetch_covers=False)
+
+    assert not _did_set_cover(run_calls)
+
+
+def test_refresh_fill_blanks_applies_cover_when_missing(monkeypatch, run_calls):
+    _stub_refresh(monkeypatch, run_calls, existing_cover=None)
+
+    result = calibre_cli.refresh_metadata(
+        LIB, 7, mode="fill_blanks", api_key="k", fetch_covers=True
     )
-    stub_run(
-        _cp(stdout=_OPF_WITH_TITLE_AND_AUTHOR),  # show_metadata
-        _cp(stdout=_OPF_FETCHED),  # fetch-ebook-metadata
-        _cp(returncode=0),  # set_metadata
+
+    assert _did_set_cover(run_calls)
+    assert "cover applied" in result.message
+
+
+def test_refresh_fill_blanks_skips_cover_when_present(monkeypatch, run_calls, tmp_path):
+    _stub_refresh(monkeypatch, run_calls, existing_cover=tmp_path / "existing.jpg")
+
+    calibre_cli.refresh_metadata(LIB, 7, mode="fill_blanks", api_key="k", fetch_covers=True)
+
+    assert not _did_set_cover(run_calls)
+
+
+def test_refresh_overwrite_always_applies_cover(monkeypatch, run_calls, tmp_path):
+    _stub_refresh(monkeypatch, run_calls, existing_cover=tmp_path / "existing.jpg")
+
+    result = calibre_cli.refresh_metadata(LIB, 7, mode="overwrite", api_key="k", fetch_covers=True)
+
+    assert _did_set_cover(run_calls)
+    assert "cover applied" in result.message
+
+
+def test_refresh_queries_google_with_isbn_and_key(monkeypatch, run_calls):
+    cap: dict = {}
+    _stub_refresh(
+        monkeypatch,
+        run_calls,
+        db_book=SimpleNamespace(title="Existing Title", identifiers={"isbn": "9780008498269"}),
+        capture=cap,
     )
 
     calibre_cli.refresh_metadata(
-        LIB, 7, mode="overwrite", sources=["Amazon.com"], fetch_covers=False
+        LIB, 7, mode="overwrite", api_key="KEY", country="GB", fetch_covers=False
     )
 
-    fetch_argv = _fetch_argv(run_calls)
-    assert _argv_after(fetch_argv, "--isbn") == ["9780008498269"]
-    assert "amazon:B08PBCD9Y7" in _argv_after(fetch_argv, "--identifier")
-    assert _argv_after(fetch_argv, "--allowed-plugin") == ["Amazon.com"]
+    assert cap["isbn"] == "9780008498269"
+    assert cap["google_api_key"] == "KEY"
+    assert cap["country"] == "GB"
 
 
-def test_refresh_recovers_annas_archive_title_for_query(stub_run, run_calls, monkeypatch):
+def test_refresh_recovers_annas_archive_for_query(monkeypatch, run_calls):
     junk = (
         "The Full English  A Journey in Search of a Country and its "
         "-- Stuart Maconie -- S l, 2023 -- HarperCollins Publishers Ltd "
         "-- isbn13 9780008498269 -- 091fabaf27040392e5ea47bc0dbbaee8 -- Anna’s Archive"
     )
-    monkeypatch.setattr(
-        db,
-        "get_book",
-        lambda lp, bid: SimpleNamespace(title=junk, identifiers={}),
-    )
-    # show_metadata returns the junk title + Calibre's "Unknown" author placeholder.
     junk_opf = _OPF_WITH_TITLE_AND_AUTHOR.replace("Existing Title", junk).replace(
         "Existing Author", "Unknown"
     )
-    stub_run(
-        _cp(stdout=junk_opf),  # show_metadata
-        _cp(stdout=_OPF_FETCHED),  # fetch-ebook-metadata
-        _cp(returncode=0),  # set_metadata
+    cap: dict = {}
+    _stub_refresh(
+        monkeypatch,
+        run_calls,
+        existing_opf=junk_opf,
+        db_book=SimpleNamespace(title=junk, identifiers={}),
+        capture=cap,
     )
 
-    calibre_cli.refresh_metadata(
-        LIB, 7, mode="overwrite", sources=["Amazon.com"], fetch_covers=False
-    )
+    calibre_cli.refresh_metadata(LIB, 7, mode="overwrite", api_key="k", fetch_covers=False)
 
-    fetch_argv = _fetch_argv(run_calls)
-    assert _argv_after(fetch_argv, "--title") == [
-        "The Full English A Journey in Search of a Country and its"
-    ]
-    assert _argv_after(fetch_argv, "--authors") == ["Stuart Maconie"]
-    assert _argv_after(fetch_argv, "--isbn") == ["9780008498269"]
+    assert cap["title"] == "The Full English A Journey in Search of a Country and its"
+    assert cap["authors"] == ["Stuart Maconie"]
+    assert cap["isbn"] == "9780008498269"
 
 
 def test_recover_annas_archive_metadata_parses_fields():

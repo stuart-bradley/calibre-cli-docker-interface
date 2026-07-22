@@ -215,9 +215,7 @@ async def test_remove_raises_when_no_documents_folder(backend, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-async def test_send_thumbnail_writes_into_system_thumbnails(
-    backend, monkeypatch, local_book
-):
+async def test_send_thumbnail_writes_into_system_thumbnails(backend, monkeypatch, local_book):
     monkeypatch.setenv("CALIBRE_WEB_CLI_MTP_USB_IDS", "")
     dev = backend.add_device()
     thumbs = dev.ensure_system_thumbnails()
@@ -228,18 +226,14 @@ async def test_send_thumbnail_writes_into_system_thumbnails(
     assert dev.find_by_name(thumbs, "thumbnail_X_EBOK_portrait.jpg") is not None
 
 
-async def test_send_thumbnail_cleans_up_partial_sentinel(
-    backend, monkeypatch, local_book
-):
+async def test_send_thumbnail_cleans_up_partial_sentinel(backend, monkeypatch, local_book):
     """The firmware leaves a 0-byte ``.tmp.partial`` when its own cover
     extractor fails. Until it's removed, the device ignores subsequent
     thumbnail uploads for that UUID. Our send path must wipe it first."""
     monkeypatch.setenv("CALIBRE_WEB_CLI_MTP_USB_IDS", "")
     dev = backend.add_device()
     thumbs = dev.ensure_system_thumbnails()
-    sentinel_id = dev.add_file(
-        thumbs, "thumbnail_X_EBOK_portrait.jpg.tmp.partial", size=0
-    )
+    sentinel_id = dev.add_file(thumbs, "thumbnail_X_EBOK_portrait.jpg.tmp.partial", size=0)
 
     await mtp_helper.send_thumbnail(local_book, "thumbnail_X_EBOK_portrait.jpg")
 
@@ -282,9 +276,7 @@ async def test_remove_thumbnail_removes_canonical_and_partial(backend, monkeypat
     dev = backend.add_device()
     thumbs = dev.ensure_system_thumbnails()
     canonical_id = dev.add_file(thumbs, "thumbnail_X_EBOK_portrait.jpg", size=1)
-    partial_id = dev.add_file(
-        thumbs, "thumbnail_X_EBOK_portrait.jpg.tmp.partial", size=0
-    )
+    partial_id = dev.add_file(thumbs, "thumbnail_X_EBOK_portrait.jpg.tmp.partial", size=0)
 
     deleted = await mtp_helper.remove_thumbnail("thumbnail_X_EBOK_portrait.jpg")
 
@@ -311,9 +303,7 @@ async def test_remove_thumbnail_raises_when_required(backend, monkeypatch):
     dev.ensure_system_thumbnails()
 
     with pytest.raises(mtp_helper.MTPHelperError, match="not found"):
-        await mtp_helper.remove_thumbnail(
-            "thumbnail_X_EBOK_portrait.jpg", ignore_missing=False
-        )
+        await mtp_helper.remove_thumbnail("thumbnail_X_EBOK_portrait.jpg", ignore_missing=False)
 
 
 async def test_remove_thumbnail_returns_false_when_folder_missing(backend, monkeypatch):

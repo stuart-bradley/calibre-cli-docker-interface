@@ -1,0 +1,38 @@
+{# Inputs: books (list[Book]) #}
+<h3>Delete from library</h3>
+
+{% if not books %}
+  <p>No books selected — pick books from the library first.</p>
+  <div class="modal-actions">
+    <button type="button" onclick="this.closest('dialog').close()">Close</button>
+  </div>
+{% else %}
+  <form method="post" action="/batch/delete" class="modal-form">
+    {% for book in books %}
+      <input type="hidden" name="book_id" value="{{ book.id }}">
+    {% endfor %}
+
+    <p class="cwc-warn">⚠ This <strong>permanently</strong> deletes
+      {{ books | length }} book{{ "" if books | length == 1 else "s" }} —
+      every format file and the cover — from the library. It cannot be undone.
+      Books already copied to the device are not affected.</p>
+
+    <table class="delete-preview">
+      <thead><tr><th>Book</th><th>Author</th><th>Formats</th></tr></thead>
+      <tbody>
+        {% for book in books %}
+          <tr>
+            <td>{{ book.title }}</td>
+            <td>{{ book.authors | join(", ") or "—" }}</td>
+            <td>{{ book.formats | join(", ") or "—" }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <div class="modal-actions">
+      <button type="button" onclick="this.closest('dialog').close()">Cancel</button>
+      <button type="submit" class="danger">Delete permanently</button>
+    </div>
+  </form>
+{% endif %}

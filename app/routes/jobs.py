@@ -140,6 +140,33 @@ def batch_remove(request: Request, book_id: list[int] = Form(...)):
     return RedirectResponse("/jobs", status_code=303)
 
 
+@router.post("/batch/delete")
+def batch_delete(request: Request, book_id: list[int] = Form(...)):
+    """Permanently delete books from the library. Not to be confused with
+    /batch/remove, which only takes them off the device."""
+    worker = request.app.state.worker
+    worker.enqueue("delete", book_ids=_book_ids(book_id), params={})
+    return RedirectResponse("/jobs", status_code=303)
+
+
+@router.post("/batch/delete/dialog", response_class=HTMLResponse)
+def batch_delete_dialog(
+    request: Request,
+    book_id: list[int] = Form(default=[]),
+    settings: Settings = Depends(get_settings),
+):
+    books = []
+    for bid in _book_ids(book_id):
+        book = db.get_book(settings.library_path, bid)
+        if book is not None:
+            books.append(book)
+    return templates.TemplateResponse(
+        request,
+        "_fragments/delete_dialog.html",
+        {"books": books},
+    )
+
+
 @router.get("/jobs", response_class=HTMLResponse)
 def list_jobs(request: Request):
     worker = request.app.state.worker

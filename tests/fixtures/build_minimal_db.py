@@ -115,6 +115,21 @@ CREATE TABLE books_publishers_link (
 """
 
 
+# Container headers that satisfy app.services.calibre_cli.sniff_ebook, padded
+# so the MOBI signature lands at its fixed offset 60.
+_STUB_HEADERS: dict[str, bytes] = {
+    "EPUB": b"PK\x03\x04",
+    "KEPUB": b"PK\x03\x04",
+    "MOBI": b"\x00" * 60 + b"BOOKMOBI",
+    "AZW3": b"\x00" * 60 + b"BOOKMOBI",
+    "PDF": b"%PDF-1.7\n",
+}
+
+
+def _stub_format_bytes(fmt: str) -> bytes:
+    return _STUB_HEADERS.get(fmt.upper(), b"") + b"stub"
+
+
 def main() -> None:
     if DB_PATH.exists():
         DB_PATH.unlink()
@@ -272,9 +287,7 @@ def main() -> None:
         # Seed publisher + comments on the first book so get_book's edit-form
         # fields are exercised.
         if book_id == 1:
-            pub = conn.execute(
-                "INSERT INTO publishers(name) VALUES (?)", ("Tor Books",)
-            ).lastrowid
+            pub = conn.execute("INSERT INTO publishers(name) VALUES (?)", ("Tor Books",)).lastrowid
             conn.execute(
                 "INSERT INTO books_publishers_link(book, publisher) VALUES (?, ?)",
                 (book_id, pub),
@@ -285,11 +298,13 @@ def main() -> None:
             )
 
         # Create the on-disk book folder and stub files so get_format_path /
-        # get_cover_path can be exercised against this fixture library.
+        # get_cover_path can be exercised against this fixture library. The
+        # stubs carry real container magic because calibre_cli.sniff_ebook now
+        # refuses to convert a file whose header doesn't match its extension.
         book_dir = LIBRARY_ROOT / true_path
         book_dir.mkdir(parents=True, exist_ok=True)
         for fmt in formats:
-            (book_dir / f"{title}.{fmt.lower()}").write_bytes(b"stub")
+            (book_dir / f"{title}.{fmt.lower()}").write_bytes(_stub_format_bytes(fmt))
         if has_cover:
             (book_dir / "cover.jpg").write_bytes(b"stub-cover")
 

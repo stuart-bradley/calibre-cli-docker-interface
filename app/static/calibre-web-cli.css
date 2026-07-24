@@ -48,6 +48,10 @@ button, .btn {
   padding: 0.4rem 0.8rem; border: 1px solid var(--border); border-radius: 6px;
   background: var(--card); color: var(--fg); cursor: pointer; font-size: 0.9rem; }
 button.primary, .btn.primary { background: var(--accent); color: var(--accent-fg); border-color: var(--accent); }
+/* Destructive actions read as outlined red wherever they sit next to ordinary
+   buttons, and only go solid on the final confirm inside a dialog. */
+button.danger, .btn.danger { color: var(--bad); border-color: var(--bad); background: var(--card); }
+.modal-actions button.danger { background: var(--bad); color: var(--accent-fg); }
 button:disabled { opacity: 0.5; cursor: not-allowed; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
   gap: 1rem; }
@@ -106,8 +110,10 @@ label.field-row input, label.field-row textarea { width: 100%; box-sizing: borde
 .field-hint { color: var(--muted); font-size: 0.8rem; margin: 0.2rem 0 0.6rem; }
 .cwc-warn { background: rgba(220, 160, 0, 0.12); border: 1px solid rgba(220, 160, 0, 0.4);
   border-radius: 6px; padding: 0.5rem 0.7rem; margin: 0.5rem 0; font-size: 0.9rem; }
-table.convert-preview { width: 100%; border-collapse: collapse; margin: 0.5rem 0; font-size: 0.9rem; }
-table.convert-preview th, table.convert-preview td { padding: 0.3rem 0.5rem; text-align: left;
+table.convert-preview, table.delete-preview {
+  width: 100%; border-collapse: collapse; margin: 0.5rem 0; font-size: 0.9rem; }
+table.convert-preview th, table.convert-preview td,
+table.delete-preview th, table.delete-preview td { padding: 0.3rem 0.5rem; text-align: left;
   border-bottom: 1px solid var(--border); }
 table.convert-preview tr.action-already-has-EPUB td:last-child,
 table.convert-preview tr.action-already-has-AZW3 td:last-child,

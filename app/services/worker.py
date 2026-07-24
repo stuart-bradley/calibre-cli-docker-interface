@@ -12,7 +12,9 @@ from typing import Literal
 
 log = logging.getLogger(__name__)
 
-JobKind = Literal["upload", "refresh", "convert", "send", "remove", "edit"]
+# "remove" takes a book off the Kindle; "delete" destroys it in the library.
+# Keep the two names distinct everywhere — they are not interchangeable.
+JobKind = Literal["upload", "refresh", "convert", "send", "remove", "delete", "edit"]
 JobState = Literal["queued", "running", "done", "failed"]
 BookState = Literal["pending", "running", "done", "skipped", "failed"]
 

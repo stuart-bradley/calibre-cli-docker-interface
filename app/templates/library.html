@@ -44,10 +44,18 @@
     <button form="batch-form" disabled formaction="/batch/send" formmethod="post">Send to device</button>
     <button form="batch-form" disabled formaction="/batch/remove" formmethod="post">Remove from device</button>
   </span>
+  {# Library action, not a device one — deliberately outside .cwc-device-only. #}
+  <button type="button" class="danger" disabled
+          onclick="cwcOpenDeleteModal()"
+          hx-post="/batch/delete/dialog"
+          hx-include="#batch-form"
+          hx-target="#modal-delete-body"
+          hx-swap="innerHTML">Delete from library</button>
 </div>
 
 {% include "_fragments/refresh_modal.html" %}
 {% include "_fragments/convert_modal_shell.html" %}
+{% include "_fragments/delete_modal_shell.html" %}
 <script>
   function cwcPickSuggestion(el) {
     const form = el.closest('form.search');
@@ -69,6 +77,10 @@
   function cwcOpenConvertModal() {
     document.getElementById('modal-convert-body').innerHTML = '<p>Loading…</p>';
     document.getElementById('modal-convert').showModal();
+  }
+  function cwcOpenDeleteModal() {
+    document.getElementById('modal-delete-body').innerHTML = '<p>Loading…</p>';
+    document.getElementById('modal-delete').showModal();
   }
 </script>
 

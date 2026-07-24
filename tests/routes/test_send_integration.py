@@ -45,9 +45,7 @@ def _prefer_azw3(client) -> None:
     order.extend(["AZW3", "MOBI", "EPUB", "PDF"])
 
 
-def _replace_book_1_with_valid_mobi(
-    library: Path, uuid: str, cdetype: str = "EBOK"
-) -> Path:
+def _replace_book_1_with_valid_mobi(library: Path, uuid: str, cdetype: str = "EBOK") -> Path:
     """Overwrite the fixture's 4-byte stub AZW3 with a real MOBI that
     ``read_mobi_identity`` can parse. Returns the path."""
     p = library / "Adrian Tchaikovsky" / "Children of Time (1)" / "Children of Time.azw3"
@@ -84,10 +82,7 @@ def test_handle_send_uploads_book_and_sidecar_thumbnail(client, fake_mtp_backend
     )
 
     assert "Children of Time.azw3" in device.filenames_in(docs_id)
-    assert (
-        "thumbnail_cot-test-uuid-001_EBOK_portrait.jpg"
-        in device.filenames_in(thumbs_id)
-    )
+    assert "thumbnail_cot-test-uuid-001_EBOK_portrait.jpg" in device.filenames_in(thumbs_id)
 
     # Optimistic update made the badge appear immediately.
     assert "Children of Time.azw3" in client.app.state.device_state.on_device_filenames
@@ -110,10 +105,7 @@ def test_handle_remove_clears_book_and_sidecar_thumbnail(client, fake_mtp_backen
         device.find_by_name(mtp_helper._MTP_PARENT_ROOT, "system"), "thumbnails"
     )
     assert "Children of Time.azw3" in device.filenames_in(docs_id)
-    assert (
-        "thumbnail_cot-test-uuid-002_EBOK_portrait.jpg"
-        in device.filenames_in(thumbs_id)
-    )
+    assert "thumbnail_cot-test-uuid-002_EBOK_portrait.jpg" in device.filenames_in(thumbs_id)
 
     # Now remove it.
     resp = client.post("/batch/remove", data={"book_id": ["1"]})
@@ -124,10 +116,7 @@ def test_handle_remove_clears_book_and_sidecar_thumbnail(client, fake_mtp_backen
     assert all(p.state == "done" for p in job.progress), job.progress
 
     assert "Children of Time.azw3" not in device.filenames_in(docs_id)
-    assert (
-        "thumbnail_cot-test-uuid-002_EBOK_portrait.jpg"
-        not in device.filenames_in(thumbs_id)
-    )
+    assert "thumbnail_cot-test-uuid-002_EBOK_portrait.jpg" not in device.filenames_in(thumbs_id)
     assert "Children of Time.azw3" not in client.app.state.device_state.on_device_filenames
 
 
@@ -152,10 +141,7 @@ def test_handle_send_continues_when_cover_is_invalid(client, fake_mtp_backend, l
 
     assert "Children of Time.azw3" in device.filenames_in(docs_id)
     # No thumbnail uploaded because the cover was unreadable.
-    assert (
-        "thumbnail_cot-no-cover-003_EBOK_portrait.jpg"
-        not in device.filenames_in(thumbs_id)
-    )
+    assert "thumbnail_cot-no-cover-003_EBOK_portrait.jpg" not in device.filenames_in(thumbs_id)
 
 
 def test_handle_send_continues_when_backend_send_fails(client, fake_mtp_backend, library):

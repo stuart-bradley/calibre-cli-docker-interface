@@ -115,6 +115,8 @@ This project replicates that behaviour: every successful `send` also resizes the
 - **Logs**: `docker logs calibre-web-cli` (stdout only — no file logging).
 - **Health check**: `curl -fsS http://localhost:8084/health` returns 200 with `{"db":"ok","mtp":"ok","books":"writable"}` when healthy, 503 otherwise.
 - **Snapshots**: a copy of `metadata.db` is written to `${DATA_PATH}/snapshots/metadata-YYYY-MM-DD.db` on the first mutation of each day. Retention is `CALIBRE_WEB_CLI_SNAPSHOT_RETENTION_DAYS` (default 14).
+- **Deleting books**: "Delete from library" (batch bar or book detail) permanently removes the record, every format file and the cover — it runs `calibredb remove --permanent`, so there is no recycle bin to recover from. The daily snapshot restores `metadata.db` but **not** the book files. Not to be confused with "Remove from device", which only deletes the copy on the e-reader.
+- **Upload validation**: uploaded files are checked against the container signature their extension implies (zip header for EPUB, `BOOKMOBI` for MOBI/AZW3, and so on) and rejected if empty or mismatched. Rejections are listed per-file on the `/jobs` row rather than silently imported — a 0-byte or mislabelled file is accepted by `calibredb add` (which takes its metadata from the filename) and only fails much later, as an unreadable `BadZipfile` traceback during conversion.
 - **Recover a corrupted `metadata.db`**:
   ```bash
   docker stop calibre-web-cli

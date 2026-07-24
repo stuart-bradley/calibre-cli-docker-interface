@@ -45,6 +45,13 @@
           <button>Remove from device</button>
         </form>
       </span>
+      {# Library action, not a device one — deliberately outside .cwc-device-only. #}
+      <button type="button" class="danger"
+              onclick="cwcOpenDeleteModal()"
+              hx-post="/batch/delete/dialog"
+              hx-include="#detail-batch-form"
+              hx-target="#modal-delete-body"
+              hx-swap="innerHTML">Delete from library</button>
     </div>
   </div>
 </div>
@@ -52,6 +59,7 @@
 {% include "_fragments/edit_modal.html" %}
 {% include "_fragments/refresh_modal.html" %}
 {% include "_fragments/convert_modal_shell.html" %}
+{% include "_fragments/delete_modal_shell.html" %}
 <script>
   function cwcOpenRefreshModal(bookId) {
     const dialog = document.getElementById('modal-refresh');
@@ -65,6 +73,10 @@
   function cwcOpenConvertModal() {
     document.getElementById('modal-convert-body').innerHTML = '<p>Loading…</p>';
     document.getElementById('modal-convert').showModal();
+  }
+  function cwcOpenDeleteModal() {
+    document.getElementById('modal-delete-body').innerHTML = '<p>Loading…</p>';
+    document.getElementById('modal-delete').showModal();
   }
 </script>
 {% endblock %}

@@ -7,6 +7,8 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException, Request, UploadFile
 from fastapi.responses import RedirectResponse
 
+from app.services import calibre_cli
+
 router = APIRouter()
 log = logging.getLogger(__name__)
 
@@ -67,6 +69,18 @@ async def upload(request: Request, files: list[UploadFile]):
                         dest.unlink(missing_ok=True)
                         raise HTTPException(413, f"upload total exceeds {MAX_REQUEST_BYTES} bytes")
                     fh.write(chunk)
+
+            # Content check runs on the complete file — the MOBI signature sits
+            # at offset 60, so this can't be folded into the chunk loop. Catches
+            # 0-byte and mislabelled uploads, which calibredb would otherwise
+            # add happily (it takes metadata from the filename) only for every
+            # later conversion to die on an unreadable source.
+            reason = calibre_cli.sniff_ebook(dest)
+            if reason is not None:
+                dest.unlink(missing_ok=True)
+                skipped.append(f"{safe} (rejected: {reason})")
+                continue
+
             saved.append(dest)
     except HTTPException:
         # Tear down the partial spool before bubbling.

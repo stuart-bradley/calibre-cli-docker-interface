@@ -200,3 +200,85 @@ def test_edit_metadata_enqueues_job_with_mapped_fields(client, monkeypatch):
     assert f["series"] == "S" and f["series_index"] == "3"
     # ISBN merged into identifiers alongside the fixture's existing isbn (replaced).
     assert "isbn:9780135398579" in f["identifiers"]
+
+
+def test_batch_delete_enqueues_one_job_with_deduped_ids(client):
+    resp = client.post("/batch/delete", data={"book_id": ["2", "1", "2"]})
+
+    assert resp.status_code == 200
+    delete_jobs = [j for j in client.app.state.worker.list_jobs(100) if j.kind == "delete"]
+    assert len(delete_jobs) == 1
+    assert delete_jobs[0].book_ids == [2, 1]
+
+
+def test_batch_delete_is_not_the_same_job_as_remove_from_device(client):
+    """`remove` takes a book off the Kindle; `delete` destroys it in the library.
+    A mix-up here would silently wipe books, so pin the distinction."""
+    client.post("/batch/remove", data={"book_id": ["1"]})
+
+    kinds = [j.kind for j in client.app.state.worker.list_jobs(100)]
+    assert "remove" in kinds
+    assert "delete" not in kinds
+
+
+def test_delete_dialog_lists_the_selected_books_and_warns(client):
+    resp = client.post("/batch/delete/dialog", data={"book_id": ["1", "2"]})
+
+    assert resp.status_code == 200
+    assert "Children of Time" in resp.text
+    assert "Children of Ruin" in resp.text
+    assert 'action="/batch/delete"' in resp.text
+    # The confirm step must say what it does — this is unrecoverable.
+    assert "permanently" in resp.text.lower()
+
+
+def test_delete_dialog_empty_state_renders_no_form(client):
+    resp = client.post("/batch/delete/dialog", data={"book_id": ["9999"]})
+
+    assert resp.status_code == 200
+    assert 'action="/batch/delete"' not in resp.text
+    assert 'type="submit"' not in resp.text
+
+
+def test_delete_job_removes_the_book(client, monkeypatch):
+    from app.services import db as real_db
+
+    real_get_book = real_db.get_book
+    deleted: set[int] = set()
+
+    def fake_delete(library_path, book_id):
+        deleted.add(book_id)
+        return True, f"deleted book {book_id}"
+
+    def get_book(library_path, book_id):
+        return None if book_id in deleted else real_get_book(library_path, book_id)
+
+    monkeypatch.setattr("app.services.calibre_cli.delete_book", fake_delete)
+    monkeypatch.setattr("app.handlers.db.get_book", get_book)
+
+    resp = client.post("/batch/delete", data={"book_id": ["1"]})
+    assert resp.status_code == 200
+
+    job = _wait_done(client, "delete")
+    assert job.state == "done"
+    assert job.summary == "deleted 1 of 1"
+    # Title is resolved before the delete, so the job row isn't just a bare id.
+    assert job.progress[0].title == "Children of Time"
+    assert deleted == {1}
+
+
+def test_delete_job_fails_when_the_book_survives(client, monkeypatch):
+    """calibredb remove exits 0 for ids that don't exist, so a clean exit is not
+    proof of success — the handler must re-read and catch a no-op."""
+
+    monkeypatch.setattr(
+        "app.services.calibre_cli.delete_book", lambda library_path, book_id: (True, "ok")
+    )
+
+    resp = client.post("/batch/delete", data={"book_id": ["1"]})
+    assert resp.status_code == 200
+
+    job = _wait_done(client, "delete")
+    assert job.summary == "deleted 0 of 1"
+    assert job.progress[0].state == "failed"
+    assert "still in the library" in job.progress[0].message

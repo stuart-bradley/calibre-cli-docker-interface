@@ -140,10 +140,7 @@ class FakeMtpBackend:
     # _Backend protocol --------------------------------------------------
 
     def detect(self) -> list[_RawDevice]:
-        return [
-            _RawDevice(vendor_id=d.vid, product_id=d.pid, handle=d)
-            for d in self.devices
-        ]
+        return [_RawDevice(vendor_id=d.vid, product_id=d.pid, handle=d) for d in self.devices]
 
     def open(self, raw: _RawDevice) -> object:
         if self.fail_open is not None:
@@ -165,9 +162,7 @@ class FakeMtpBackend:
         assert isinstance(dev, FakeDevice)
         return dev.model
 
-    def list_folder(
-        self, dev: object, storage_id: int, parent_id: int
-    ) -> list[_Entry]:
+    def list_folder(self, dev: object, storage_id: int, parent_id: int) -> list[_Entry]:
         assert isinstance(dev, FakeDevice)
         return [
             _Entry(

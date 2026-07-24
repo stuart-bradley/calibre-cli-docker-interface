@@ -12,6 +12,10 @@ from app.services.book_metadata import BookMetadata
 
 LIB = Path("/tmp/fake-library")
 
+# Minimum bytes that satisfy sniff_ebook for an .epub source — the local-file
+# header a real zip opens with. Conversion refuses to run on anything else.
+EPUB_BYTES = b"PK\x03\x04" + b"\x00" * 32
+
 
 @pytest.fixture
 def run_calls():
@@ -397,7 +401,7 @@ def test_set_book_metadata_detects_concurrent_calibre(stub_run):
 
 def test_convert_argv_shape(stub_run, run_calls, tmp_path, monkeypatch):
     src = tmp_path / "in.epub"
-    src.write_bytes(b"epub")
+    src.write_bytes(EPUB_BYTES)
 
     def resolver(book_id, fmt):
         assert (book_id, fmt) == (7, "EPUB")
@@ -435,12 +439,162 @@ def test_convert_no_source_format():
     assert result.state == "no_source"
 
 
+def test_convert_rejects_empty_source_without_running_calibre(tmp_path, run_calls, monkeypatch):
+    """A 0-byte source only yields an opaque BadZipfile traceback from
+    ebook-convert. Fail early with a message that names the real problem."""
+    src = tmp_path / "in.epub"
+    src.touch()
+
+    monkeypatch.setattr(calibre_cli, "_run", lambda argv, *, input=None: run_calls.append(argv))
+
+    result = calibre_cli.convert_book(
+        LIB, 7, "AZW3", available_formats=["EPUB"], source_path_resolver=lambda *_: src
+    )
+
+    assert result.state == "error"
+    assert "0 bytes" in result.message
+    assert run_calls == []  # never spawned ebook-convert
+
+
+def test_convert_rejects_mislabelled_source(tmp_path, run_calls, monkeypatch):
+    src = tmp_path / "in.epub"
+    src.write_bytes(b"<html>404 Not Found</html>")
+
+    monkeypatch.setattr(calibre_cli, "_run", lambda argv, *, input=None: run_calls.append(argv))
+
+    result = calibre_cli.convert_book(
+        LIB, 7, "AZW3", available_formats=["EPUB"], source_path_resolver=lambda *_: src
+    )
+
+    assert result.state == "error"
+    assert "zip header" in result.message
+    assert run_calls == []
+
+
+def test_convert_treats_empty_output_as_failure(tmp_path, monkeypatch, run_calls):
+    """Exit 0 with a 0-byte output must not reach add_format — that would just
+    plant the next broken source file in the library."""
+    src = tmp_path / "in.epub"
+    src.write_bytes(EPUB_BYTES)
+
+    def fake_run(argv, *, input=None):
+        run_calls.append(argv)
+        if argv[0] == "ebook-convert":
+            Path(argv[2]).touch()
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(calibre_cli, "_run", fake_run)
+
+    result = calibre_cli.convert_book(
+        LIB, 7, "AZW3", available_formats=["EPUB"], source_path_resolver=lambda *_: src
+    )
+
+    assert result.state == "error"
+    assert not any(a[:2] == ["calibredb", "add_format"] for a in run_calls)
+
+
+# --- sniff_ebook --------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        ("book.epub", b"PK\x03\x04rest"),
+        ("book.kepub", b"PK\x03\x04rest"),
+        ("book.cbz", b"PK\x03\x04rest"),
+        ("book.mobi", b"\x00" * 60 + b"BOOKMOBI" + b"\x00" * 40),
+        ("book.azw3", b"\x00" * 60 + b"BOOKMOBI" + b"\x00" * 40),
+        ("book.pdf", b"%PDF-1.7\nrest"),
+        ("book.cbr", b"Rar!\x1a\x07\x00rest"),
+        ("book.lit", b"ITOLITLSrest"),
+        ("book.fb2", b"\xef\xbb\xbf<?xml version='1.0'?><FictionBook>"),
+        # Not in the magic table — non-empty is all we can honestly assert.
+        ("book.weird", b"anything at all"),
+    ],
+)
+def test_sniff_ebook_accepts_valid_containers(tmp_path, name, content):
+    path = tmp_path / name
+    path.write_bytes(content)
+    assert calibre_cli.sniff_ebook(path) is None
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["book.epub", "book.mobi", "book.azw3", "book.pdf", "book.cbz", "book.fb2", "book.weird"],
+)
+def test_sniff_ebook_rejects_empty_file_whatever_the_extension(tmp_path, name):
+    path = tmp_path / name
+    path.touch()
+    assert calibre_cli.sniff_ebook(path) == "empty file (0 bytes)"
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "expected"),
+    [
+        # The actual shape of the bug: an HTML error page saved as .epub.
+        ("book.epub", b"<html>404 Not Found</html>", "zip header"),
+        ("book.mobi", b"\x00" * 200, "BOOKMOBI"),
+        ("book.azw3", b"PK\x03\x04not-a-mobi", "BOOKMOBI"),
+        ("book.pdf", b"just some text, no header", "%PDF"),
+        ("book.cbr", b"PK\x03\x04zip-not-rar", "rar"),
+        ("book.lit", b"nope", "ITOLITLS"),
+        ("book.fb2", b"\x89PNG\r\n\x1a\n", "XML"),
+    ],
+)
+def test_sniff_ebook_rejects_content_not_matching_extension(tmp_path, name, content, expected):
+    path = tmp_path / name
+    path.write_bytes(content)
+    reason = calibre_cli.sniff_ebook(path)
+    assert reason is not None
+    assert expected in reason
+
+
+def test_sniff_ebook_reports_missing_file_rather_than_raising(tmp_path):
+    assert calibre_cli.sniff_ebook(tmp_path / "nope.epub") is not None
+
+
+# --- delete_book --------------------------------------------------------------
+
+
+def test_delete_book_argv_shape(stub_run, run_calls):
+    ok, msg = calibre_cli.delete_book(LIB, 650)
+
+    assert ok is True
+    assert "650" in msg
+    argv = run_calls[0]
+    assert argv[:2] == ["calibredb", "remove"]
+    # --permanent is deliberate: Calibre's Recycle Bin relies on a desktop trash
+    # service that isn't present in the container.
+    assert "--permanent" in argv
+    assert _argv_after(argv, "--library-path") == [str(LIB)]
+    assert argv[-1] == "650"
+
+
+def test_delete_book_reports_failure(stub_run):
+    stub_run(_cp(stderr="no such book", returncode=1))
+
+    ok, msg = calibre_cli.delete_book(LIB, 650)
+
+    assert ok is False
+    assert "no such book" in msg
+
+
+def test_delete_book_detects_concurrent_calibre(stub_run):
+    # Same exit-0-but-aborted trap as set_book_metadata.
+    stub_run(_cp(stdout="Another calibre program such as calibre-server is running", returncode=0))
+
+    ok, msg = calibre_cli.delete_book(LIB, 650)
+
+    assert ok is False
+    assert "another calibre process" in msg.lower()
+
+
 # --- convert_to_temp_file -----------------------------------------------------
 
 
 def test_convert_to_temp_file_returns_path_with_preserved_stem(tmp_path, monkeypatch, run_calls):
     src = tmp_path / "Some Book - An Author.epub"
-    src.write_bytes(b"epub bytes")
+    src.write_bytes(EPUB_BYTES)
 
     def fake_run(argv, *, input=None):
         run_calls.append(argv)
@@ -470,7 +624,7 @@ def test_convert_to_temp_file_passes_sibling_cover(tmp_path, monkeypatch, run_ca
     directory. The converter must pass it through ``--cover=`` so the
     Kindle library tile renders the right artwork instead of a placeholder."""
     src = tmp_path / "Book - Author.epub"
-    src.write_bytes(b"epub")
+    src.write_bytes(EPUB_BYTES)
     cover = tmp_path / "cover.jpg"
     cover.write_bytes(b"\xff\xd8\xff\xe0fake-jpeg")
 
@@ -491,7 +645,7 @@ def test_convert_to_temp_file_passes_sibling_cover(tmp_path, monkeypatch, run_ca
 
 def test_convert_to_temp_file_omits_cover_when_missing(tmp_path, monkeypatch, run_calls):
     src = tmp_path / "Book - Author.epub"
-    src.write_bytes(b"epub")
+    src.write_bytes(EPUB_BYTES)
 
     def fake_run(argv, *, input=None):
         run_calls.append(argv)
@@ -510,7 +664,7 @@ def test_convert_to_temp_file_omits_cover_when_missing(tmp_path, monkeypatch, ru
 
 def test_convert_to_temp_file_returns_none_on_nonzero_exit(tmp_path, monkeypatch, run_calls):
     src = tmp_path / "Book.epub"
-    src.write_bytes(b"epub")
+    src.write_bytes(EPUB_BYTES)
 
     def fake_run(argv, *, input=None):
         run_calls.append(argv)
@@ -526,7 +680,7 @@ def test_convert_to_temp_file_returns_none_on_empty_output(tmp_path, monkeypatch
     malformed in a way the converter mishandles silently. Treat zero-byte
     output as failure so the caller doesn't ship junk to the device."""
     src = tmp_path / "Book.epub"
-    src.write_bytes(b"epub")
+    src.write_bytes(EPUB_BYTES)
 
     def fake_run(argv, *, input=None):
         run_calls.append(argv)
@@ -542,7 +696,7 @@ def test_convert_to_temp_file_returns_none_on_empty_output(tmp_path, monkeypatch
 def test_convert_to_temp_file_cleans_up_failed_tmpdir(tmp_path, monkeypatch, run_calls):
     """No partial tmp directory should be left behind on failure."""
     src = tmp_path / "Book.epub"
-    src.write_bytes(b"epub")
+    src.write_bytes(EPUB_BYTES)
 
     seen_tmpdirs: list[Path] = []
 

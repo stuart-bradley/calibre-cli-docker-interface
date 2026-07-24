@@ -247,9 +247,7 @@ def merge_identifiers(existing: dict[str, str], updates: dict[str, str | None]) 
     return ",".join(f"{k}:{v}" for k, v in merged.items())
 
 
-def set_book_metadata(
-    library_path: Path, book_id: int, fields: dict[str, str]
-) -> tuple[bool, str]:
+def set_book_metadata(library_path: Path, book_id: int, fields: dict[str, str]) -> tuple[bool, str]:
     """Write arbitrary calibredb fields for one book. Returns (ok, message)."""
     if not fields:
         return True, "no changes"
@@ -275,6 +273,38 @@ def _set_metadata_argv(library_path: Path, book_id: int, fields: dict[str, str])
     for name, value in fields.items():
         argv.extend(["--field", f"{name}:{value}"])
     return argv
+
+
+def delete_book(library_path: Path, book_id: int) -> tuple[bool, str]:
+    """Permanently remove a book (record + format files + cover) from the library.
+
+    ``--permanent`` bypasses Calibre's Recycle Bin, which relies on a desktop
+    trash service that isn't reliably present in a container — without it the
+    behaviour is unpredictable. The safety nets are the pre-job metadata.db
+    snapshot and the confirmation dialog, not an undo.
+
+    Returns (ok, message). ``calibredb remove`` prints nothing and exits 0 even
+    for ids that don't exist, so callers must confirm the record is actually
+    gone rather than trusting the exit code alone.
+    """
+    proc = _run(
+        [
+            "calibredb",
+            "remove",
+            "--library-path",
+            str(library_path),
+            "--permanent",
+            str(book_id),
+        ]
+    )
+    combined = (proc.stdout or "") + (proc.stderr or "")
+    # Same failure mode as set_book_metadata: calibredb aborts the write but
+    # still exits 0 when it detects a concurrent calibre process.
+    if "Another calibre program" in combined:
+        return False, "library is in use by another calibre process; try again"
+    if proc.returncode != 0:
+        return False, (proc.stderr or proc.stdout or "calibredb remove failed").strip()
+    return True, f"deleted book {book_id}"
 
 
 def refresh_metadata(
@@ -404,6 +434,69 @@ _EXTH_TYPE_CDETYPE = 501
 KINDLE_THUMB_SIZE = (330, 470)
 
 
+# PalmDB type+creator, sitting at a fixed offset in every MOBI-family file.
+# Doubles as the container signature for .mobi/.azw3 uploads.
+_MOBI_MAGIC = b"BOOKMOBI"
+_MOBI_MAGIC_OFFSET = 60
+
+# Container signature per accepted extension: (offset, magic, rejection reason).
+# A format missing from this table gets the empty-file check only — we don't
+# claim to know every container Calibre can read.
+_CONTAINER_MAGIC: dict[str, tuple[int, bytes, str]] = {
+    ".epub": (0, b"PK\x03\x04", "not an EPUB (missing zip header)"),
+    ".kepub": (0, b"PK\x03\x04", "not a KEPUB (missing zip header)"),
+    ".cbz": (0, b"PK\x03\x04", "not a CBZ (missing zip header)"),
+    ".mobi": (_MOBI_MAGIC_OFFSET, _MOBI_MAGIC, "not a MOBI (missing BOOKMOBI header)"),
+    ".azw3": (_MOBI_MAGIC_OFFSET, _MOBI_MAGIC, "not an AZW3 (missing BOOKMOBI header)"),
+    ".cbr": (0, b"Rar!\x1a\x07", "not a CBR (missing rar header)"),
+    ".lit": (0, b"ITOLITLS", "not a LIT (missing ITOLITLS header)"),
+}
+
+_SNIFF_BYTES = 1024
+
+
+def sniff_ebook(path: Path) -> str | None:
+    """Return a human-readable rejection reason, or ``None`` if the file looks
+    like a valid container for its extension.
+
+    A cheap structural check, not a full validation: it reads the first KB and
+    compares against the signature implied by the extension. That is enough to
+    catch the two failure modes that actually reach us — a 0-byte upload, and a
+    file whose contents don't match its name (an HTML error page saved as
+    ``.epub``). Both import cleanly via ``calibredb add``, which takes its
+    metadata from the filename, and only blow up much later inside
+    ``ebook-convert`` as an unreadable ``BadZipfile`` traceback.
+    """
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        return f"unreadable ({exc.strerror or exc})"
+    if size == 0:
+        return "empty file (0 bytes)"
+
+    suffix = path.suffix.lower()
+    if suffix not in _CONTAINER_MAGIC and suffix not in (".pdf", ".fb2"):
+        return None
+
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(_SNIFF_BYTES)
+    except OSError as exc:
+        return f"unreadable ({exc.strerror or exc})"
+
+    if suffix == ".pdf":
+        # Some PDFs carry junk ahead of %PDF-; Calibre tolerates that, so do we.
+        return None if b"%PDF" in head else "not a PDF (missing %PDF header)"
+    if suffix == ".fb2":
+        # FB2 is bare XML, not a container. Strip any BOM, leading whitespace and
+        # the NUL padding of UTF-16, then expect a tag to open.
+        stripped = head.lstrip(b"\xef\xbb\xbf\xff\xfe\x00 \t\r\n")
+        return None if stripped.startswith(b"<") else "not an FB2 (does not open with XML)"
+
+    offset, magic, reason = _CONTAINER_MAGIC[suffix]
+    return None if head[offset : offset + len(magic)] == magic else reason
+
+
 def read_mobi_identity(path: Path) -> tuple[str | None, str | None]:
     """Read the UUID (EXTH 113) and CDE content type (EXTH 501) from a
     MOBI or AZW3 file. Returns ``(None, None)`` for non-MOBI files or any
@@ -418,7 +511,8 @@ def read_mobi_identity(path: Path) -> tuple[str | None, str | None]:
             data = fh.read()
     except OSError:
         return None, None
-    if len(data) < 82 or data[60:68] != b"BOOKMOBI":
+    end = _MOBI_MAGIC_OFFSET + len(_MOBI_MAGIC)
+    if len(data) < 82 or data[_MOBI_MAGIC_OFFSET:end] != _MOBI_MAGIC:
         return None, None
     rec0 = struct.unpack(">I", data[78:82])[0]
     # Record 0 starts with a 16-byte PalmDOC text header, then the MOBI
@@ -493,6 +587,11 @@ def convert_to_temp_file(src: Path, target_fmt: str) -> Path | None:
     Used by handle_send to convert EPUB → AZW3 on the fly when the Kindle
     library indexer would otherwise skip the EPUB (see [[kindle-mtp-only-firmware]]).
     """
+    reason = sniff_ebook(src)
+    if reason is not None:
+        log.warning("refusing to convert %s -> %s: %s", src, target_fmt, reason)
+        return None
+
     tmpdir = Path(tempfile.mkdtemp(prefix="cwc-conv-"))
     dst = tmpdir / f"{src.stem}.{target_fmt.lower()}"
     argv = ["ebook-convert", str(src), str(dst)]
@@ -546,6 +645,16 @@ def convert_book(
             message=f"source {source_fmt} file missing on disk",
         )
 
+    # Bail before spawning ebook-convert: a truncated or empty source only
+    # yields an opaque BadZipfile traceback, which tells the user nothing.
+    reason = sniff_ebook(Path(src))
+    if reason is not None:
+        return ConvertResult(
+            book_id=book_id,
+            state="error",
+            message=f"source {source_fmt} unusable: {reason}",
+        )
+
     with tempfile.TemporaryDirectory() as tmp:
         dst = Path(tmp) / f"{book_id}.{target.lower()}"
         argv = ["ebook-convert", str(src), str(dst)]
@@ -553,7 +662,9 @@ def convert_book(
         if cover is not None:
             argv.append(f"--cover={cover}")
         proc = _run(argv)
-        if proc.returncode != 0 or not dst.exists():
+        # An empty output is a failure even at exit 0 — never let a truncated
+        # conversion reach add_format and become the next broken source file.
+        if proc.returncode != 0 or not dst.exists() or dst.stat().st_size == 0:
             return ConvertResult(
                 book_id=book_id,
                 state="error",

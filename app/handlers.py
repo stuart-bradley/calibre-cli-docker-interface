@@ -337,6 +337,41 @@ def make_handlers(settings: Settings, device_state: DeviceState) -> dict[JobKind
         done = sum(1 for p in job.progress if p.state == "done")
         job.summary = f"removed {done} of {len(job.progress)}"
 
+    async def handle_delete(job: Job) -> None:
+        """Permanently delete books from the library — record, format files and
+        cover. Distinct from handle_remove, which only takes a book off the
+        device and leaves the library untouched.
+        """
+        await _snapshot(settings)
+        for bp in job.progress:
+            # Resolve the title before deleting; afterwards there's no record to
+            # read it from and the job row would show a bare id.
+            book = await asyncio.to_thread(db.get_book, settings.library_path, bp.book_id)
+            bp.title = book.title if book else f"<{bp.book_id}>"
+            if book is None:
+                bp.state = "failed"
+                bp.message = "book not found"
+                continue
+            bp.state = "running"
+            ok, message = await asyncio.to_thread(
+                calibre_cli.delete_book, settings.library_path, bp.book_id
+            )
+            if not ok:
+                bp.state = "failed"
+                bp.message = message
+                continue
+            # calibredb remove exits 0 for ids that don't exist, so the exit
+            # code alone proves nothing — confirm the record is actually gone.
+            still_there = await asyncio.to_thread(db.get_book, settings.library_path, bp.book_id)
+            if still_there is not None:
+                bp.state = "failed"
+                bp.message = "calibredb reported success but the book is still in the library"
+                continue
+            bp.state = "done"
+            bp.message = "deleted from library"
+        done = sum(1 for p in job.progress if p.state == "done")
+        job.summary = f"deleted {done} of {len(job.progress)}"
+
     async def handle_edit(job: Job) -> None:
         await _snapshot(settings)
         bp = job.progress[0]
@@ -377,6 +412,7 @@ def make_handlers(settings: Settings, device_state: DeviceState) -> dict[JobKind
         "convert": handle_convert,
         "send": handle_send,
         "remove": handle_remove,
+        "delete": handle_delete,
         "edit": handle_edit,
     }
 
